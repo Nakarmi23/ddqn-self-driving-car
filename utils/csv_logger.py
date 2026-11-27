@@ -22,6 +22,7 @@ class CsvLogger:
         self._buffer = io.StringIO()
         self._writer = csv.writer(self._buffer)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        self._set_aside_if_other_header(path, fieldnames)
         if os.path.exists(path) and os.path.getsize(path) > 0:
             needs_header = False
             needs_newline = not self._ends_with_newline(path)
@@ -35,6 +36,25 @@ class CsvLogger:
         if needs_header:
             self._writer.writerow(fieldnames)
         self.flush()
+
+    @staticmethod
+    def _set_aside_if_other_header(path, fieldnames):
+        """A file written with other columns (an older version of the log)
+        is renamed to `<name>.old<N>.csv` rather than appended to, so every
+        file has one header that fits all its rows."""
+        if not os.path.exists(path) or os.path.getsize(path) == 0:
+            return
+        with open(path, newline="") as f:
+            header = next(csv.reader(f), None)
+        if header == list(fieldnames):
+            return
+        stem, ext = os.path.splitext(path)
+        number = 1
+        while os.path.exists(f"{stem}.old{number}{ext}"):
+            number += 1
+        os.replace(path, f"{stem}.old{number}{ext}")
+        print(f"[CsvLogger] {path} has other columns; moved it to "
+              f"{stem}.old{number}{ext} and started a new one.")
 
     @staticmethod
     def _ends_with_newline(path):
