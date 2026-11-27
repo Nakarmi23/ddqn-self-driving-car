@@ -13,8 +13,9 @@ LOGS = ("training_metrics.csv", "episode_rewards.csv", "eval_metrics.csv",
         "q_value_metrics.csv")
 
 
-class RunIsolationTest(HeadlessGameTestCase):
-    """Seeded runs in their own run directory (issue #27)."""
+class SeededGameTestCase(HeadlessGameTestCase):
+    """Headless Games that may be seeded, with the process-wide random and
+    determinism state put back after each test."""
 
     BUDGET = 60
 
@@ -56,6 +57,10 @@ class RunIsolationTest(HeadlessGameTestCase):
         game.SAVE_EVERY = 1
         game.agent.WARMUP_TRANSITIONS = game.agent.batch_size
         return game
+
+
+class RunIsolationTest(SeededGameTestCase):
+    """Seeded runs in their own run directory (issue #27)."""
 
     def train(self, run_dir, seed=None, **env):
         game = self.make_run(run_dir, seed, **env)
