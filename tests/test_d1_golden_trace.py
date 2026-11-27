@@ -25,10 +25,13 @@ class _TraceComplete(Exception):
     pass
 
 
-def record_trace(make_run):
+def record_trace(make_run, on_game=None):
     """(reward, done) of every stored transition of a seeded headless run
-    of STEPS warm-up steps. `make_run(run_dir, seed)` builds the Game."""
+    of STEPS warm-up steps. `make_run(run_dir, seed)` builds the Game;
+    `on_game(game)`, if given, sees it before the run starts."""
     game = make_run("trace_run", SEED)
+    if on_game is not None:
+        on_game(game)
     game.STALL_LIMIT = STALL_LIMIT
     game.MAX_STEPS_PER_EPISODE = 3000
     game.agent.WARMUP_TRANSITIONS = 10 ** 9  # random actions throughout
@@ -56,8 +59,28 @@ class D1GoldenTraceTest(SeededGameTestCase):
     def test_d1_reproduces_the_pre_refactor_reward_trace(self):
         with open(TRACE_PATH, encoding="utf-8") as f:
             golden = json.load(f)
-        trace = record_trace(self.make_run)
+        steps = []
 
+        def check_components(game):
+            # Every step: D1 reports its components, and they add up (in
+            # their order) to exactly the reward it returns.
+            step = game.reward_design.step
+
+            def checked(snapshot):
+                value, components = step(snapshot)
+                total = 0.0
+                for name in game.reward_design.COMPONENTS:
+                    total += components[name]
+                self.assertEqual(tuple(components),
+                                 game.reward_design.COMPONENTS)
+                self.assertEqual(value, total)
+                steps.append(value)
+                return value, components
+            game.reward_design.step = checked
+
+        trace = record_trace(self.make_run, check_components)
+
+        self.assertEqual(steps, [reward for reward, _ in trace])
         self.assertEqual(len(trace), len(golden))
         for step, (actual, expected) in enumerate(zip(trace, golden)):
             # Exact: the port must not change a single bit of the reward.
