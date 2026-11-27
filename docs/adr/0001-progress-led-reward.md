@@ -37,4 +37,4 @@ Progress is the main dense signal. Shaping is small and close to zero on average
 - A stall costs about −70 (1000 × 0.02 time cost plus −50), close to a crash (−50 to −65). A first version used `SHAPING_WEIGHT = 0.1` for both terms and `TIME_COST = 0.05`. In a 10-minute headless run that made a stall cost about −100, twice a crash, so once the car was stuck, crashing was the cheaper way out. The alignment weight and time cost were lowered together to keep the two outcomes comparable while aimless driving still nets about 0.
 - A checkpoint segment is worth about +4.5 progress plus +100 bonus. The bonus dominates, and the progress and shaping terms guide the car between checkpoints.
 - Episode rewards are on a much smaller scale than before, so they can't be compared with logs from earlier runs. Weights trained on the old reward should not be resumed.
-- All constants are class attributes on `Game`, so they can be tuned in one place.
+- All constants are class attributes on `Game`, so they can be tuned in one place. (Since #28 this reward is reward design D1, `game/reward/d1.py`, and its constants are D1's default config.)

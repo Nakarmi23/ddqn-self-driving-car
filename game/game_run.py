@@ -105,11 +105,16 @@ def write_manifest(run_dir, manifest):
     os.replace(tmp_path, path)
 
 
-def new_manifest(seed, budget, track):
+def new_manifest(seed, budget, track, reward_design, reward_config,
+                 reward_constants):
+    """`reward_config` is the config's name, `reward_constants` its values."""
     return {
         "seed": seed,
         "budget": budget,
         "track": track,
+        "reward_design": reward_design,
+        "reward_config": reward_config,
+        "reward_constants": dict(reward_constants),
         "git_commit": git_commit(),
         "status": STATUS_RUNNING,
         "started_at": _now(),

@@ -87,7 +87,18 @@ Two more variables make a run reproducible and keep it apart from others:
 HEADLESS=1 SEED=0 RUN_DIR=runs/seed0 python main.py
 ```
 
-The manifest records the seed, budget, track and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED` and `TRACK_TEMPLATE` then default to the manifest's, and a different value is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
+#### Reward design
+
+The reward is pluggable (`game/reward/`, one module per reward design). Two more variables pick it:
+
+| Variable | Effect |
+|---|---|
+| `REWARD_DESIGN=ID` | The reward design, default `D1` (the progress-led reward of ADR 0001) |
+| `REWARD_CONFIG=name` | One of that design's named configs, default `default` (for D1, the constants the project has always used) |
+
+Each training episode's row in `logs/episode_rewards.csv` records its termination cause (`crash`, `stall` or `truncation`), checkpoints passed, mean speed and the sum of every reward component of the design (`reward_<component>` columns). A log written with other columns is moved to `episode_rewards.old<N>.csv` rather than appended to.
+
+The manifest records the seed, budget, track, reward design, config name and its constants, and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED`, `TRACK_TEMPLATE`, `REWARD_DESIGN` and `REWARD_CONFIG` then default to the manifest's, and a different value (or config constants changed in code since) is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
 
 ### Game Features
 

@@ -1,0 +1,127 @@
+"""Reward designs (GLOSSARY.md) behind one interface (issue #28).
+
+`Game` builds a `StepSnapshot` after each step's physics, checkpoint and
+collision checks and hands it to the active design, which returns the
+scalar reward and its named reward components. The design owns every term,
+its terminal penalty included; `Game` computes none of them.
+
+A design is chosen with the REWARD_DESIGN env var (default D1) and one of
+its named configs with REWARD_CONFIG (default "default"). One module per
+design; register it in DESIGNS.
+"""
+import dataclasses
+from typing import List, Mapping, Optional, Tuple
+
+DEFAULT_DESIGN = "D1"
+DEFAULT_CONFIG = "default"
+
+
+@dataclasses.dataclass(frozen=True)
+class CarPose:
+    """The car's kinematic state at one instant."""
+    x: float
+    y: float
+    front_x: float
+    front_y: float
+    angle: float  # radians; heading in screen space is angle + pi/2
+    vel: float  # signed, px/step
+
+    @classmethod
+    def of(cls, car):
+        return cls(car.x, car.y, car.front.x, car.front.y, car.angle, car.vel)
+
+
+@dataclasses.dataclass(frozen=True)
+class StepSnapshot:
+    """What a reward design may read about one environment step, taken
+    after the car moved and the checkpoint and collision checks ran."""
+    before: CarPose  # at the start of the step
+    after: CarPose  # at the end of the step
+    max_vel: float
+    # (hit distance, ray length) per ray, after the step.
+    ray_hits: Tuple[Tuple[float, float], ...]
+    checkpoints_passed: int  # forward passes this step (0 or more)
+    crashed: bool
+    stalled: bool  # STALL_LIMIT steps without a pass
+    # From the car's front to the checkpoint active at the end of the step.
+    checkpoint_distance: float
+    # Signed angle in radians, wrapped to [-pi, pi), from the car's heading
+    # to the direction of that checkpoint (0: pointing straight at it).
+    checkpoint_heading_error: float
+
+    @property
+    def episode_over(self):
+        return self.crashed or self.stalled
+
+
+def total(components):
+    """Sum of the components in their order, added one at a time.
+
+    The order is part of a design's definition: float addition isn't
+    associative, so this is what makes "components sum to the reward" hold
+    exactly and keeps D1 bit-identical to the pre-refactor reward.
+    """
+    reward = 0.0
+    for value in components.values():
+        reward += value
+    return reward
+
+
+class RewardDesign:
+    """Base class for a reward design.
+
+    Subclasses set ID, COMPONENTS (component names, in summation order),
+    CONFIGS (named configs: plain mappings of constants, one of them
+    "default"), and implement `components`. A design may keep per-episode
+    state; `reset` is called before every episode.
+    """
+    ID: str = ""
+    COMPONENTS: Tuple[str, ...] = ()
+    CONFIGS: Mapping[str, Mapping[str, float]] = {}
+
+    def __init__(self, config: Mapping[str, float]):
+        default = self.CONFIGS[DEFAULT_CONFIG]
+        unknown = set(config) - set(default)
+        missing = set(default) - set(config)
+        if unknown or missing:
+            raise ValueError(
+                f"{self.ID} config: unknown {sorted(unknown)}, "
+                f"missing {sorted(missing)}")
+        self.config = dict(config)
+
+    def reset(self):
+        """Start of an episode."""
+
+    def components(self, snapshot: StepSnapshot) -> "dict[str, float]":
+        """This step's reward components, keyed by COMPONENTS, in order."""
+        raise NotImplementedError
+
+    def step(self, snapshot: StepSnapshot):
+        """(reward, components) for one step; reward == total(components)."""
+        components = self.components(snapshot)
+        return total(components), components
+
+
+def _designs():
+    from .d1 import D1
+    return {design.ID: design for design in (D1,)}
+
+
+def design_ids() -> List[str]:
+    return sorted(_designs())
+
+
+def resolve(design_id: Optional[str], config_name: Optional[str]):
+    """(design class, config name, config) for the given selection; None
+    picks the default. Raises ValueError for an unknown design or config."""
+    design_id = design_id or DEFAULT_DESIGN
+    config_name = config_name or DEFAULT_CONFIG
+    designs = _designs()
+    if design_id not in designs:
+        raise ValueError(f"unknown reward design {design_id!r}; "
+                         f"expected one of {', '.join(sorted(designs))}")
+    design = designs[design_id]
+    if config_name not in design.CONFIGS:
+        raise ValueError(f"unknown config {config_name!r} for {design_id}; "
+                         f"expected one of {', '.join(sorted(design.CONFIGS))}")
+    return design, config_name, dict(design.CONFIGS[config_name])
