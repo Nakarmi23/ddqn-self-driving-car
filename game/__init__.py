@@ -3,12 +3,14 @@ from .game_car import Car
 from .game_spawn import spawn_problems
 from .game_eval import EvalResult, is_better, meets_lap_target, summarize
 from . import game_run
+from . import reward as reward_designs
 import pygame
 import math
 import numpy as np
 import torch
 from ai.ddqn_agent import DDQNAgent
 from utils.csv_logger import CsvLogger
+from typing import Dict, Optional
 import dataclasses
 import glob
 import os
@@ -52,18 +54,32 @@ def _env_nonnegative_int(name):
     return number
 
 
+TERMINATION_CRASH = "crash"
+TERMINATION_STALL = "stall"
+TERMINATION_TRUNCATION = "truncation"
+
+
+@dataclasses.dataclass
+class EpisodeStats:
+    """How one episode went. `termination` is None when it was cut short
+    (window closed, or the training budget ran out mid-episode)."""
+    reward: float = 0.0
+    steps: int = 0
+    checkpoints_passed: int = 0
+    quit_requested: bool = False
+    termination: Optional[str] = None
+    speed_sum: float = 0.0  # |v| summed over steps
+    # Per reward component of the active design, summed over steps.
+    components: Dict[str, float] = dataclasses.field(default_factory=dict)
+
+    @property
+    def mean_speed(self):
+        return self.speed_sum / self.steps if self.steps else 0.0
+
+
 class Game:
-    # Reward scale, see docs/adr/0001-progress-led-reward.md.
-    CRASH_PENALTY_BASE = 50
-    CHECKPOINT_BONUS = 100
-    SPEED_WEIGHT = 0.1  # weight on speed toward the checkpoint (zero-mean)
-    ALIGNMENT_WEIGHT = 0.04  # weight on alignment (mean 0.5 for random heading)
-    # Per-step cost. Equals the mean alignment shaping for a random heading,
-    # so aimless driving nets ~0 instead of a survival bonus. Kept small so a
-    # stall (STALL_LIMIT * TIME_COST + crash penalty, ~-70) costs about the
-    # same as crashing (-50..-65); a larger cost made crashing the cheaper
-    # way out once stuck.
-    TIME_COST = ALIGNMENT_WEIGHT * 0.5
+    # The reward lives in game/reward/ (one module per reward design); Game
+    # only builds each step's snapshot. D1 is docs/adr/0001-progress-led-reward.md.
     SAVE_EVERY = 10
     # Paths relative to the run directory (RUN_DIR), or to the working
     # directory when no run directory is given.
@@ -120,13 +136,39 @@ class Game:
                     if self.run_dir else None)
         self.seed = _env_nonnegative_int("SEED")
         self.track_name = os.environ.get("TRACK_TEMPLATE")
+        # Reward design (issue #28): REWARD_DESIGN (default D1) and one of
+        # its named configs, REWARD_CONFIG (default "default").
+        design_id = os.environ.get("REWARD_DESIGN", "").strip() or None
+        config_name = os.environ.get("REWARD_CONFIG", "").strip() or None
         if manifest is not None:
             self.seed = self._matching_manifest_value(
                 manifest, "seed", "SEED", self.seed)
             self.track_name = self._matching_manifest_value(
                 manifest, "track", "TRACK_TEMPLATE", self.track_name)
+            # A manifest from before reward designs is a D1 default run.
+            design_id = self._matching_manifest_value(
+                manifest, "reward_design", "REWARD_DESIGN", design_id,
+                missing=reward_designs.DEFAULT_DESIGN)
+            config_name = self._matching_manifest_value(
+                manifest, "reward_config", "REWARD_CONFIG", config_name,
+                missing=reward_designs.DEFAULT_CONFIG)
         if self.track_name is None:
-            self.track_name = "template5"
+            self.track_name = "template1"
+        try:
+            design, self.reward_config_name, self.reward_config = (
+                reward_designs.resolve(design_id, config_name))
+        except ValueError as error:
+            raise SystemExit(f"REWARD_DESIGN/REWARD_CONFIG: {error}")
+        if (manifest is not None and "reward_constants" in manifest
+                and manifest["reward_constants"] != self.reward_config):
+            # The config's constants changed in code since the run started:
+            # resuming would train one run on two rewards.
+            raise SystemExit(
+                f"{design.ID} config {self.reward_config_name!r} is now "
+                f"{self.reward_config}, but the run started with "
+                f"{manifest['reward_constants']} "
+                f"({game_run.manifest_path(self.run_dir)})")
+        self.reward_design = design(self.reward_config)
         if self.seed is not None:
             # Before anything random: the networks' initial weights included.
             game_run.seed_everything(self.seed)
@@ -140,7 +182,6 @@ class Game:
         self.surface = pygame.display.set_mode((self.width, self.height))
         self.clock = pygame.time.Clock()
         self.steps_since_checkpoint = 0
-        self.prev_checkpoint_dist = None
         self.episode = 0
         self.top_rewards = [0]
         self.recent_rewards = [0]
@@ -157,9 +198,13 @@ class Game:
         os.makedirs(os.path.dirname(self.checkpoint_latest_path), exist_ok=True)
         os.makedirs(self.checkpoint_history_dir, exist_ok=True)
 
+        # One column per reward component of the active design, prefixed so
+        # they can't clash with the fixed columns.
         self.episode_log = CsvLogger(
             os.path.join(log_dir, "episode_rewards.csv"),
-            ["episode", "reward", "steps", "epsilon"])
+            ["episode", "reward", "steps", "epsilon", "termination",
+             "checkpoints_passed", "mean_speed"]
+            + [f"reward_{name}" for name in self.reward_design.COMPONENTS])
         self.q_value_log = CsvLogger(os.path.join(log_dir, "q_value_metrics.csv"), [
             "episode", "mean_online_q", "std_online_q", "mean_delta_q", "max_delta_q"])
         self.eval_log = CsvLogger(os.path.join(log_dir, "eval_metrics.csv"), [
@@ -173,16 +218,24 @@ class Game:
         """`relative` inside the run directory, or as is without one."""
         return os.path.join(self.run_dir, relative) if self.run_dir else relative
 
-    def _matching_manifest_value(self, manifest, key, env_name, value):
-        """The manifest's `key` when the env var is unset, else `value`,
-        which must equal it: a run directory belongs to one run."""
+    def _matching_manifest_value(self, manifest, key, env_name, value,
+                                 missing=None):
+        """The manifest's `key` (`missing` if it has none) when the env var
+        is unset, else `value`, which must equal it: a run directory belongs
+        to one run."""
+        recorded = manifest.get(key, missing)
         if value is None:
-            return manifest[key]
-        if value != manifest[key]:
+            return recorded
+        if value != recorded:
             raise SystemExit(
-                f"{env_name}={value!r} does not match {key}={manifest[key]!r} "
+                f"{env_name}={value!r} does not match {key}={recorded!r} "
                 f"in {game_run.manifest_path(self.run_dir)}")
         return value
+
+    def _new_manifest(self):
+        return game_run.new_manifest(
+            self.seed, self.TOTAL_TRAIN_STEPS, self.track_name,
+            self.reward_design.ID, self.reward_config_name, self.reward_config)
 
     def _start_manifest(self):
         """Write the manifest when the run starts, or check a resumed run
@@ -191,8 +244,7 @@ class Game:
             return
         manifest = game_run.read_manifest(self.run_dir)
         if manifest is None:
-            game_run.write_manifest(self.run_dir, game_run.new_manifest(
-                self.seed, self.TOTAL_TRAIN_STEPS, self.track_name))
+            game_run.write_manifest(self.run_dir, self._new_manifest())
         elif manifest["budget"] != self.TOTAL_TRAIN_STEPS:
             raise SystemExit(
                 f"Training budget {self.TOTAL_TRAIN_STEPS} does not match "
@@ -206,8 +258,7 @@ class Game:
         if manifest is None:
             # Deleted mid-run: write a fresh one rather than lose the
             # finished status (its started_at is now unknown).
-            manifest = game_run.new_manifest(
-                self.seed, self.TOTAL_TRAIN_STEPS, self.track_name)
+            manifest = self._new_manifest()
             manifest["started_at"] = None
         game_run.write_manifest(
             self.run_dir, game_run.mark_finished(manifest, stop_reason))
@@ -264,8 +315,8 @@ class Game:
         try:
             while not self._budget_spent():
                 completed_episode = self.episode
-                episode_reward, steps, _, quit_requested = self._run_episode()
-                if quit_requested:
+                stats = self._run_episode()
+                if stats.quit_requested:
                     break
                 if self._budget_spent():
                     # Cut short by the budget: not logged, like an
@@ -273,7 +324,7 @@ class Game:
                     # as an early crash). The loop ends and the final round
                     # below scores the policy, once.
                     continue
-                self._finish_episode(episode_reward, steps)
+                self._finish_episode(stats)
 
                 if (completed_episode % self.EVAL_EVERY == 0
                         and not self.agent.is_warming_up()):
@@ -325,11 +376,10 @@ class Game:
         """
         episodes = []
         for _ in range(self.EVAL_EPISODES):
-            reward, _, checkpoints_passed, quit_requested = self._run_episode(
-                training=False)
-            if quit_requested:
+            stats = self._run_episode(training=False)
+            if stats.quit_requested:
                 return None
-            episodes.append((reward, checkpoints_passed))
+            episodes.append((stats.reward, stats.checkpoints_passed))
 
         result = summarize(episodes, len(self.checkpoints))
         new_best = is_better(result, self.best_eval)
@@ -359,26 +409,27 @@ class Game:
     def _run_episode(self, training=True):
         """Step the environment until the episode ends.
 
-        Returns (episode_reward, steps, checkpoints_passed, quit_requested).
-        With training=False (greedy evaluation) actions are argmax and no
-        experience is stored or learned from. A training episode also ends
-        (as truncation) once the step budget is spent. Every way an episode
-        can end (crash, stall timeout, max steps, budget) falls through to
-        the single _reset_game_state() call at the bottom, so the next
-        episode always starts from a clean reset.
+        Returns an EpisodeStats. With training=False (greedy evaluation)
+        actions are argmax and no experience is stored or learned from. A
+        training episode also ends once the step budget is spent (termination
+        None: it is cut short, not logged). Every way an episode can end
+        (crash, stall timeout, max steps, budget) falls through to the single
+        _reset_game_state() call at the bottom, so the next episode always
+        starts from a clean reset.
         """
         state = self._get_state()
-        episode_reward = 0
-        steps = 0
-        checkpoints_passed = 0
+        stats = EpisodeStats(components=dict.fromkeys(
+            self.reward_design.COMPONENTS, 0.0))
 
-        while steps < self.MAX_STEPS_PER_EPISODE:
+        while stats.steps < self.MAX_STEPS_PER_EPISODE:
             if self.handle_events():
-                return episode_reward, steps, checkpoints_passed, True
+                stats.quit_requested = True
+                return stats
 
             action = self.agent.choose_action(state, greedy=not training)
             self._apply_action(action)
 
+            before = reward_designs.CarPose.of(self.car)
             self.car.update()
 
             # A pass is a forward crossing: from the previous checkpoint's
@@ -386,9 +437,8 @@ class Game:
             # several lines where checkpoints are close or share an end.
             passes = self.car.count_checkpoint_passes(
                 self.checkpoints, self.current_checkpoint_index)
-            has_passed = passes > 0
-            if has_passed:
-                checkpoints_passed += passes
+            if passes:
+                stats.checkpoints_passed += passes
                 self.steps_since_checkpoint = 0
                 for _ in range(passes):
                     self._handle_checkpoint_passed(
@@ -396,30 +446,25 @@ class Game:
             else:
                 self.steps_since_checkpoint += 1
 
-            progress_reward = self._update_progress(has_passed)
-
-            reward = self._compute_reward()
-
-            reward += progress_reward
-
-            reward += self.CHECKPOINT_BONUS * passes
-
             next_state = self._get_state()
             crashed = self.car.check_collisions(self.track.walls_grid)
             stalled = self.steps_since_checkpoint >= self.STALL_LIMIT
             episode_over = crashed or stalled
 
             # Terminal semantics:
-            # - crash and stall timeout are both failures: penalised and
-            #   stored with done=True. The stall is a true terminal state
-            #   because steps_since_checkpoint / STALL_LIMIT is part of the
-            #   observation, so the agent can see the deadline coming.
+            # - crash and stall timeout are both failures: the design's
+            #   terminal penalty, stored with done=True. The stall is a true
+            #   terminal state because steps_since_checkpoint / STALL_LIMIT
+            #   is part of the observation, so the agent can see the deadline
+            #   coming.
             # - hitting MAX_STEPS_PER_EPISODE is truncation: no penalty and
             #   done=False, so the target still bootstraps from next_state.
-            if episode_over:
-                reward -= self.CRASH_PENALTY_BASE + abs(self.car.vel)
-
-            episode_reward += reward
+            reward, components = self.reward_design.step(
+                self._snapshot(before, passes, crashed, stalled))
+            stats.reward += reward
+            for name, value in components.items():
+                stats.components[name] += value
+            stats.speed_sum += abs(self.car.vel)
 
             if training:
                 self.agent.store_experience(
@@ -427,10 +472,10 @@ class Game:
 
             rendering = self._should_render()
             if rendering:
-                self.render(episode_reward, evaluating=not training)
+                self.render(stats.reward, evaluating=not training)
 
             state = next_state
-            steps += 1
+            stats.steps += 1
             self.total_steps += 1
 
             if training:
@@ -440,20 +485,43 @@ class Game:
                 self.clock.tick(self.frame_cap)
 
             if episode_over:
+                stats.termination = (TERMINATION_CRASH if crashed
+                                     else TERMINATION_STALL)
                 if rendering:
                     self.screen_flash()
                 break
             if training and self._budget_spent():
                 break
+        else:
+            stats.termination = TERMINATION_TRUNCATION
 
         # Single reset path for every way an episode can end.
         self._reset_game_state()
-        return episode_reward, steps, checkpoints_passed, False
+        return stats
 
-    def _finish_episode(self, episode_reward, steps):
+    def _snapshot(self, before, passes, crashed, stalled):
+        """The step as the reward design sees it; call after the checkpoint
+        and collision checks."""
+        car = self.car
+        active = self.checkpoints[self.current_checkpoint_index]
+        return reward_designs.StepSnapshot(
+            before=before,
+            after=reward_designs.CarPose.of(car),
+            max_vel=car.max_vel,
+            ray_hits=tuple(car.closest_ray_distances),
+            checkpoints_passed=passes,
+            crashed=crashed,
+            stalled=stalled,
+            checkpoint_distance=active.distance_to(car.front.x, car.front.y),
+            checkpoint_heading_error=self._angle_to_checkpoint(),
+        )
+
+    def _finish_episode(self, stats):
         """Bookkeeping for a completed episode: stats, logs, saving."""
+        episode_reward = stats.reward
         print(
-            f"Episode {self.episode} | Total Reward: {episode_reward:.2f} | Steps: {steps}")
+            f"Episode {self.episode} | Total Reward: {episode_reward:.2f} | "
+            f"Steps: {stats.steps} | {stats.termination}")
 
         self.recent_rewards.append(episode_reward)
         if len(self.recent_rewards) > self.TOP_N:
@@ -464,7 +532,10 @@ class Game:
             :self.TOP_N]
 
         self.episode_log.log(
-            self.episode, f"{episode_reward:.2f}", steps, f"{self.agent.epsilon:.4f}")
+            self.episode, f"{episode_reward:.2f}", stats.steps,
+            f"{self.agent.epsilon:.4f}", stats.termination,
+            stats.checkpoints_passed, f"{stats.mean_speed:.4f}",
+            *(f"{value:.4f}" for value in stats.components.values()))
 
         if self.episode % 50 == 0 and len(self.agent.memory) >= 50:
             sample = np.random.choice(
@@ -493,33 +564,6 @@ class Game:
         # to run, not the one just finished.
         if completed_episode % self.SAVE_EVERY == 0:
             self.save_model()
-
-    def _update_progress(self, has_passed):
-        """Return this step's progress reward and advance the distance
-        baseline. Call after _handle_checkpoint_passed on a pass step.
-
-        Progress is the distance closed this step toward the checkpoint that
-        was active at the start of the step, scaled by top speed so full
-        speed straight at it earns ~+1, clipped to [-1, 1]. Summed over a
-        segment it equals the distance covered, independent of how slowly
-        the car drove it. See docs/adr/0001-progress-led-reward.md.
-
-        On a pass step the remaining distance counts as fully closed, even
-        though the car may already be past the line and moving away from it.
-        The baseline is then the distance to the new active checkpoint, so
-        the next step measures only its own movement instead of the jump
-        from the old checkpoint (~0 px) to the new one (issue #14).
-        """
-        car_pos = self.car.front
-        active = self.checkpoints[self.current_checkpoint_index]
-        dist_to_active = active.distance_to(car_pos.x, car_pos.y)
-        dist = 0.0 if has_passed else dist_to_active
-        if self.prev_checkpoint_dist is None:  # first step of an episode
-            self.prev_checkpoint_dist = dist
-
-        progress = (self.prev_checkpoint_dist - dist) / self.car.max_vel
-        self.prev_checkpoint_dist = dist_to_active
-        return max(min(progress, 1.0), -1.0)
 
     def _angle_to_checkpoint(self):
         """Signed angle in radians, wrapped to [-pi, pi), between the car's
@@ -556,7 +600,7 @@ class Game:
         for cp in self.checkpoints:
             cp.is_active = cp.is_passed = False
         self.checkpoints[0].is_active = True
-        self.prev_checkpoint_dist = None
+        self.reward_design.reset()
         self.steps_since_checkpoint = 0
 
         self.consecutive_checkpoints = 0
@@ -573,36 +617,6 @@ class Game:
             if event.type == pygame.QUIT:
                 quit_requested = True
         return quit_requested
-
-    def _compute_reward(self):
-        """Per-step shaping terms. Progress, checkpoint bonus and crash
-        penalty are added in _run_episode. Shaping is kept small and roughly
-        zero-mean for aimless driving so that only progress pays; see
-        docs/adr/0001-progress-led-reward.md."""
-        angle_diff = self._angle_to_checkpoint()
-
-        # Speed toward the checkpoint: positive driving at it, negative
-        # driving away, ~0 on average when circling.
-        speed_toward = (self.car.vel / self.car.max_vel) * math.cos(angle_diff)
-
-        # 1 when pointing at the checkpoint, 0 when pointing directly away.
-        alignment = 1 - abs(angle_diff) / math.pi
-
-        reward = self.SPEED_WEIGHT * speed_toward + self.ALIGNMENT_WEIGHT * alignment
-        reward -= self.TIME_COST
-        reward += self._calculate_wall_proximity_penalty()
-        return reward
-
-    def _calculate_wall_proximity_penalty(self):
-        penalty = 0.0
-        threshold = 20  # pixels
-
-        for dist, length in self.car.closest_ray_distances:
-            norm_dist = dist / length
-            if norm_dist < threshold / length:
-                # stronger penalty as it gets closer
-                penalty -= (1.0 - norm_dist) * 0.5
-        return penalty
 
     def _apply_action(self, action):
         if action == 0:
@@ -694,6 +708,8 @@ class Game:
             "top_rewards": self.top_rewards,
             "recent_rewards": self.recent_rewards,
             "seed": self.seed,
+            "reward_design": self.reward_design.ID,
+            "reward_config": self.reward_config_name,
         }
         if self.seed is not None:
             state["rng_state"] = game_run.rng_state()
@@ -755,6 +771,16 @@ class Game:
                 f"SEED={self.seed!r} does not match seed="
                 f"{checkpoint['seed']!r} in {self.checkpoint_latest_path}; "
                 f"set SEED to match, or use a separate RUN_DIR")
+        # Checkpoints from before reward designs were trained on D1 default.
+        saved = (checkpoint.get("reward_design", reward_designs.DEFAULT_DESIGN),
+                 checkpoint.get("reward_config", reward_designs.DEFAULT_CONFIG))
+        if saved != (self.reward_design.ID, self.reward_config_name):
+            raise SystemExit(
+                f"REWARD_DESIGN={self.reward_design.ID!r} REWARD_CONFIG="
+                f"{self.reward_config_name!r} do not match the "
+                f"{saved[0]!r} {saved[1]!r} run in "
+                f"{self.checkpoint_latest_path}; set them to match, or use a "
+                f"separate RUN_DIR")
         self.agent.import_state(checkpoint)
         if "next_episode" in checkpoint:
             self.episode = checkpoint["next_episode"]
