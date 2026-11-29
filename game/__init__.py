@@ -153,7 +153,7 @@ class Game:
                 manifest, "reward_config", "REWARD_CONFIG", config_name,
                 missing=reward_designs.DEFAULT_CONFIG)
         if self.track_name is None:
-            self.track_name = "template5"
+            self.track_name = "template1"
         try:
             design, self.reward_config_name, self.reward_config = (
                 reward_designs.resolve(design_id, config_name))
