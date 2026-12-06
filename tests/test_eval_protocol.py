@@ -5,11 +5,16 @@ import json
 import os
 from unittest import mock
 
-from game import EVAL_EPISODE_COLUMNS, EVAL_ROUND_COLUMNS, Game
-from game import game_eval
-from game.game_car import Car
-from game.game_spawn import spawn_problems
-from tests.test_run_isolation import SeededGameTestCase
+from tests import require_training_stack
+
+require_training_stack()
+
+from game import Game  # noqa: E402
+from game import game_eval  # noqa: E402
+from game.game_car import Car  # noqa: E402
+from game.game_loop import EVAL_EPISODE_COLUMNS, EVAL_ROUND_COLUMNS  # noqa: E402
+from game.game_spawn import spawn_problems  # noqa: E402
+from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 ROUND_EVERY = 20  # learning steps; BUDGET is 60, so rounds at 20, 40, 60
 
