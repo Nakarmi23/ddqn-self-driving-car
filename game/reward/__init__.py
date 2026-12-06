@@ -59,6 +59,10 @@ class StepSnapshot:
     # Signed angle in radians, wrapped to [-pi, pi), from the car's heading
     # to the centreline tangent (0: driving along the centreline).
     centreline_heading_error: float
+    # Wall time-to-collision in steps from the front rays, after the step
+    # (track_signals.wall_ttc); None when no front ray hits a wall the car
+    # is closing on.
+    wall_ttc: Optional[float]
 
     @property
     def episode_over(self):
@@ -128,7 +132,8 @@ def _designs():
     from .d1 import D1
     from .d2 import D2
     from .d3 import D3
-    return {design.ID: design for design in (D1, D2, D3)}
+    from .d4 import D4
+    return {design.ID: design for design in (D1, D2, D3, D4)}
 
 
 def design_ids() -> List[str]:

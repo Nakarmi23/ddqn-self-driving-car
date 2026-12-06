@@ -6,6 +6,7 @@ from game.reward import CarPose, StepSnapshot
 from game.reward.d1 import D1
 from game.reward.d2 import D2
 from game.reward.d3 import D3
+from game.reward.d4 import D4
 
 
 def pose(vel=0.0, angle=0.0):
@@ -15,13 +16,15 @@ def pose(vel=0.0, angle=0.0):
 
 def snapshot(vel=10.0, distance=200.0, error=0.0, passes=0, crashed=False,
              stalled=False, ray_hits=((100.0, 130.0),), progress=0.0,
-             progress_delta=0.0, lane_offset=0.0, centreline_error=0.0):
+             progress_delta=0.0, lane_offset=0.0, centreline_error=0.0,
+             ttc=None):
     return StepSnapshot(
         before=pose(vel), after=pose(vel), max_vel=15, ray_hits=ray_hits,
         checkpoints_passed=passes, crashed=crashed, stalled=stalled,
         checkpoint_distance=distance, checkpoint_heading_error=error,
         track_progress=progress, track_progress_delta=progress_delta,
-        lane_offset=lane_offset, centreline_heading_error=centreline_error)
+        lane_offset=lane_offset, centreline_heading_error=centreline_error,
+        wall_ttc=ttc)
 
 
 def d1():
@@ -296,6 +299,83 @@ class D3Test(unittest.TestCase):
         import game.reward.d3 as module
 
         for term in ("Rescaling", "px", "max_vel", "Evans", "lane offset"):
+            self.assertIn(term, module.__doc__)
+
+
+def d4(**config):
+    return D4({**D4.CONFIGS["default"], **config})
+
+
+class D4Test(unittest.TestCase):
+
+    def ttc_term(self, ttc, **config):
+        return d4(**config).step(snapshot(ttc=ttc))[1]["ttc"]
+
+    def test_no_ttc_penalty_when_undefined_or_at_least_ttc_max(self):
+        for ttc in (None, 8.0, 8.5, 100.0):
+            with self.subTest(ttc=ttc):
+                self.assertEqual(self.ttc_term(ttc, TTC_MAX=8.0, W_TTC=0.5),
+                                 0.0)
+
+    def test_ttc_penalty_grows_as_ttc_shrinks_and_is_capped_at_the_floor(self):
+        terms = [self.ttc_term(ttc, TTC_MAX=8.0, W_TTC=0.5)
+                 for ttc in (6.0, 4.0, 2.0, 0.8, 0.4, 0.0)]
+
+        self.assertAlmostEqual(terms[0], 0.5 * math.log(6.0 / 8.0))
+        self.assertAlmostEqual(terms[1], 0.5 * math.log(0.5))
+        self.assertAlmostEqual(terms[3], 0.5 * math.log(0.1))
+        self.assertEqual(terms[3:], [terms[3]] * 3)  # the 0.1 floor
+        for nearer, farther in zip(terms[1:4], terms[:3]):
+            self.assertLess(nearer, farther)
+
+    def test_ttc_max_is_in_steps(self):
+        # TTC and TTC_MAX are both steps: half of TTC_MAX is log(0.5)
+        # whatever TTC_MAX is, with no seconds conversion in between.
+        for ttc_max in (3.0, 8.0):
+            self.assertAlmostEqual(
+                self.ttc_term(ttc_max / 2, TTC_MAX=ttc_max, W_TTC=1.0),
+                math.log(0.5))
+
+    def test_lane_progress_and_terminal(self):
+        design = d4(W_LANE=0.1, CRASH_BASE=10.0, CRASH_SEVERITY=8.0)
+
+        _, left = design.step(snapshot(lane_offset=-0.6, progress_delta=9.0))
+        _, crash = design.step(snapshot(vel=15.0, crashed=True))
+        _, stall = design.step(snapshot(vel=15.0, stalled=True))
+
+        self.assertAlmostEqual(left["lane"], -0.06)
+        self.assertEqual(left["progress"], 9.0 / 15)
+        self.assertEqual(left["terminal"], 0.0)
+        self.assertEqual(crash["terminal"], -18.0)
+        self.assertEqual(stall["terminal"], -10.0)
+
+    def test_progress_and_terminal_are_d2s(self):
+        design, base = d4(), D2(D2.CONFIGS["default"])
+        for s in (snapshot(progress_delta=-2.5),
+                  snapshot(progress_delta=7.0, vel=12.0, crashed=True),
+                  snapshot(stalled=True)):
+            _, mine = design.step(s)
+            _, theirs = base.step(s)
+            self.assertEqual(mine["progress"], theirs["progress"])
+            self.assertEqual(mine["terminal"], theirs["terminal"])
+
+    def test_components_sum_to_the_reward(self):
+        design = d4(W_TTC=0.5)
+        for s in (snapshot(progress_delta=7.3, ttc=2.0, lane_offset=0.4),
+                  snapshot(progress_delta=-2.1, vel=11.0, crashed=True,
+                           ttc=0.3, lane_offset=-1.1),
+                  snapshot(progress_delta=0.4, stalled=True)):
+            value, components = design.step(s)
+
+            self.assertEqual(tuple(components), D4.COMPONENTS)
+            self.assertEqual(value, reward.total(components))
+            self.assertAlmostEqual(value, sum(components.values()))
+
+    def test_resolves_by_id_and_rescaling_is_documented(self):
+        import game.reward.d4 as module
+
+        self.assertIs(reward.resolve("d4", None)[0], D4)
+        for term in ("Rescaling", "steps", "Abouelazm", "TTC_MAX"):
             self.assertIn(term, module.__doc__)
 
 

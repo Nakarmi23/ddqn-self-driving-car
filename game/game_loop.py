@@ -5,7 +5,7 @@ from .game_eval import EvalResult, is_better, meets_lap_target, summarize
 from . import game_eval
 from . import game_run
 from . import reward as reward_designs
-from .track_signals import ProgressTracker, heading_error
+from .track_signals import ProgressTracker, heading_error, wall_ttc
 import pygame
 import math
 import numpy as np
@@ -743,6 +743,7 @@ class Game:
             lane_offset=projection.lane_offset,
             centreline_heading_error=heading_error(
                 car.angle, projection.tangent),
+            wall_ttc=wall_ttc(car.front_ray_hits(), car.vel),
         )
 
     def _finish_episode(self, stats):
