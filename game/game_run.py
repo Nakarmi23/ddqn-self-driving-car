@@ -106,8 +106,10 @@ def write_manifest(run_dir, manifest):
 
 
 def new_manifest(seed, budget, track, reward_design, reward_config,
-                 reward_constants):
-    """`reward_config` is the config's name, `reward_constants` its values."""
+                 reward_constants, eval_protocol=None):
+    """`reward_config` is the config's name, `reward_constants` its values.
+    `eval_protocol` is the evaluation protocol version of a comparison run
+    (game_eval.PROTOCOL_VERSION), None for an ordinary one."""
     return {
         "seed": seed,
         "budget": budget,
@@ -115,6 +117,7 @@ def new_manifest(seed, budget, track, reward_design, reward_config,
         "reward_design": reward_design,
         "reward_config": reward_config,
         "reward_constants": dict(reward_constants),
+        "eval_protocol": eval_protocol,
         "git_commit": git_commit(),
         "status": STATUS_RUNNING,
         "started_at": _now(),
