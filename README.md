@@ -18,6 +18,7 @@ This project implements a self-driving car simulation using Deep Q-Learning (DQN
   - numpy >= 2.0.2
   - torch >= 2.8.0
   - pygame >= 2.6.1
+  - pandas >= 2.2 (only for the comparison report)
 
 ## Installation
 
@@ -124,6 +125,24 @@ Runs live in `runs/<sweep|full>/<design>/<config>/seed<N>/`, each with its manif
 
 To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3": {"CROSS_TRACK_WEIGHT": [0.05, 0.1]}}` (read when the runner starts); the selection record lists the grid used and the changes from the spec's.
 
+#### Comparison report
+
+`scripts/report.py` turns the finished runs into the comparison tables (spec #26, ADR 0002):
+
+```bash
+python -m scripts.report              # writes runs/reports/<YYYY-MM-DD>/
+# --root DIR (default runs/), --out DIR, --protocol N (default: the current evaluation protocol)
+```
+
+It reads every full run under `runs/full/` and keeps only finished runs whose manifest has the evaluation protocol being reported and, where the design has a selection record, the selected config. `excluded_runs` lists every other run with the reason. Each table goes out as `<name>.md` and `<name>.csv`, and `report.md` holds them all:
+
+- `final_outcomes`: driving outcomes of each run's final policy (its last evaluation round): completion, success, crash and stall rates, lap time, speed, wall clearance and comfort, as the IQM over seeds with a 95 % percentile bootstrap CI (10,000 resamples, fixed seed), plus the probability of improvement over D1 per metric.
+- `best_round_outcomes`: the same from each run's best round (secondary, optimistic).
+- `learning_performance`: steps to the first round with two laps from every start, area under the completion curve, and the seed spread.
+- `sweep`: every swept config from the selection records, the selected one marked.
+
+Episode reward never appears in these tables: each design has its own reward scale.
+
 ### Game Features
 
 - **Scoring System**: Earn points by passing checkpoints
@@ -150,7 +169,9 @@ To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3"
 │   └── track_templates/  # Track layouts
 ├── main.py              # Main game loop
 ├── scripts/
-│   └── check_spawns.py   # Checks every track's spawn is valid
+│   ├── check_spawns.py   # Checks every track's spawn is valid
+│   ├── runner.py         # Runs the reward-design comparison matrix
+│   └── report.py         # Comparison tables from the finished runs
 └── requirements.txt     # Project dependencies
 ```
 
