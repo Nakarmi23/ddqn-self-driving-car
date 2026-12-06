@@ -7,7 +7,7 @@ its terminal penalty included; `Game` computes none of them.
 
 A design is chosen with the REWARD_DESIGN env var (default D1) and one of
 its named configs with REWARD_CONFIG (default "default"). One module per
-design; register it in DESIGNS.
+design; register it in `_designs()`.
 """
 import dataclasses
 from typing import List, Mapping, Optional, Tuple
