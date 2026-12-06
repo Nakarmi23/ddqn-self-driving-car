@@ -4,6 +4,7 @@ from .game_spawn import spawn_problems
 from .game_eval import EvalResult, is_better, meets_lap_target, summarize
 from . import game_run
 from . import reward as reward_designs
+from .track_signals import ProgressTracker, heading_error
 import pygame
 import math
 import numpy as np
@@ -138,7 +139,7 @@ class Game:
         self.track_name = os.environ.get("TRACK_TEMPLATE")
         # Reward design (issue #28): REWARD_DESIGN (default D1) and one of
         # its named configs, REWARD_CONFIG (default "default").
-        design_id = os.environ.get("REWARD_DESIGN", "").strip() or None
+        design_id = os.environ.get("REWARD_DESIGN", "").strip().upper() or None
         config_name = os.environ.get("REWARD_CONFIG", "").strip() or None
         if manifest is not None:
             self.seed = self._matching_manifest_value(
@@ -187,6 +188,7 @@ class Game:
         self.recent_rewards = [0]
 
         self.track = Track(self.surface, self.track_name)
+        self.progress_tracker = ProgressTracker(self.track.centreline)
         self._reset_game_state()
         self._check_spawn()
         self.agent = DDQNAgent(
@@ -431,6 +433,8 @@ class Game:
 
             before = reward_designs.CarPose.of(self.car)
             self.car.update()
+            projection, progress_delta = self.progress_tracker.update(
+                self.car.x, self.car.y)
 
             # A pass is a forward crossing: from the previous checkpoint's
             # side of the line to the other (issue #19). One step can cross
@@ -460,7 +464,8 @@ class Game:
             # - hitting MAX_STEPS_PER_EPISODE is truncation: no penalty and
             #   done=False, so the target still bootstraps from next_state.
             reward, components = self.reward_design.step(
-                self._snapshot(before, passes, crashed, stalled))
+                self._snapshot(before, passes, crashed, stalled,
+                               projection, progress_delta))
             stats.reward += reward
             for name, value in components.items():
                 stats.components[name] += value
@@ -499,9 +504,12 @@ class Game:
         self._reset_game_state()
         return stats
 
-    def _snapshot(self, before, passes, crashed, stalled):
+    def _snapshot(self, before, passes, crashed, stalled, projection,
+                  progress_delta):
         """The step as the reward design sees it; call after the checkpoint
-        and collision checks."""
+        and collision checks. `projection` and `progress_delta` are this
+        step's ProgressTracker.update(): the shared track signals are
+        computed here, once, never inside a design."""
         car = self.car
         active = self.checkpoints[self.current_checkpoint_index]
         return reward_designs.StepSnapshot(
@@ -514,6 +522,11 @@ class Game:
             stalled=stalled,
             checkpoint_distance=active.distance_to(car.front.x, car.front.y),
             checkpoint_heading_error=self._angle_to_checkpoint(),
+            track_progress=self.progress_tracker.progress,
+            track_progress_delta=progress_delta,
+            lane_offset=projection.lane_offset,
+            centreline_heading_error=heading_error(
+                car.angle, projection.tangent),
         )
 
     def _finish_episode(self, stats):
@@ -601,6 +614,7 @@ class Game:
             cp.is_active = cp.is_passed = False
         self.checkpoints[0].is_active = True
         self.reward_design.reset()
+        self.progress_tracker.reset(self.car.x, self.car.y)
         self.steps_since_checkpoint = 0
 
         self.consecutive_checkpoints = 0
