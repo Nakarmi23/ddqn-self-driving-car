@@ -2,6 +2,7 @@ from .game_track import Track
 from .game_car import Car
 from .game_spawn import spawn_problems
 from .game_eval import EvalResult, is_better, meets_lap_target, summarize
+from . import game_eval
 from . import game_run
 from . import reward as reward_designs
 from .track_signals import ProgressTracker, heading_error
@@ -11,7 +12,8 @@ import numpy as np
 import torch
 from ai.ddqn_agent import DDQNAgent
 from utils.csv_logger import CsvLogger
-from typing import Dict, Optional
+from typing import Dict, List, Optional
+import copy
 import dataclasses
 import glob
 import os
@@ -55,9 +57,10 @@ def _env_nonnegative_int(name):
     return number
 
 
-TERMINATION_CRASH = "crash"
-TERMINATION_STALL = "stall"
-TERMINATION_TRUNCATION = "truncation"
+TERMINATION_CRASH = game_eval.TERMINATION_CRASH
+TERMINATION_STALL = game_eval.TERMINATION_STALL
+TERMINATION_TRUNCATION = game_eval.TERMINATION_TRUNCATION
+TERMINATION_SUCCESS = game_eval.TERMINATION_SUCCESS  # evaluation episodes only
 
 
 @dataclasses.dataclass
@@ -72,10 +75,28 @@ class EpisodeStats:
     speed_sum: float = 0.0  # |v| summed over steps
     # Per reward component of the active design, summed over steps.
     components: Dict[str, float] = dataclasses.field(default_factory=dict)
+    # Per step, for evaluation outcomes (game_eval.episode_outcome).
+    actions: List[int] = dataclasses.field(default_factory=list)
+    speeds: List[float] = dataclasses.field(default_factory=list)
+    min_ray_distance: float = 1.0  # normalised, over every step's rays
+    start_line_steps: List[int] = dataclasses.field(default_factory=list)
 
     @property
     def mean_speed(self):
         return self.speed_sum / self.steps if self.steps else 0.0
+
+
+# Evaluation-episode outcome columns (game_eval.EpisodeOutcome), and the
+# round summary columns comparison runs add to eval_metrics.csv.
+EVAL_EPISODE_COLUMNS = [
+    "termination", "steps", "reward", "checkpoints_passed", "laps",
+    "completion", "lap_times", "mean_speed", "max_speed", "min_ray_distance",
+    "action_change_rate", "steering_reversal_rate", "throttle_reversal_rate"]
+EVAL_ROUND_COLUMNS = [
+    "episodes", "crash_rate", "stall_rate", "success_rate", "mean_completion",
+    "min_completion", "mean_lap_time", "mean_speed", "max_speed",
+    "min_ray_distance", "action_change_rate", "steering_reversal_rate",
+    "throttle_reversal_rate"]
 
 
 class Game:
@@ -110,6 +131,12 @@ class Game:
     # Stop training once every episode of an evaluation round completes this
     # many laps (the "working model" bar). None disables the early stop.
     EARLY_STOP_LAPS = 2
+    # Comparison runs (REWARD_DESIGN given at launch) use evaluation protocol
+    # v1 (game_eval, issue #29) instead of the three settings above: a round
+    # every EVAL_EVERY_STEPS learning steps plus one when the budget is
+    # spent, from game_eval.NUM_STARTS fixed evaluation starts, three-lap
+    # episodes, and no early stop.
+    EVAL_EVERY_STEPS = game_eval.ROUND_EVERY_STEPS
 
     def __init__(self):
         # Display modes, from env vars:
@@ -141,7 +168,13 @@ class Game:
         # its named configs, REWARD_CONFIG (default "default").
         design_id = os.environ.get("REWARD_DESIGN", "").strip().upper() or None
         config_name = os.environ.get("REWARD_CONFIG", "").strip() or None
+        # Choosing a design makes this a comparison run, evaluated on the
+        # versioned protocol (issue #29); without one, as before.
+        self.eval_protocol = (game_eval.PROTOCOL_VERSION
+                              if design_id is not None else None)
         if manifest is not None:
+            self.eval_protocol = self._manifest_eval_protocol(
+                manifest, design_id is not None)
             self.seed = self._matching_manifest_value(
                 manifest, "seed", "SEED", self.seed)
             self.track_name = self._matching_manifest_value(
@@ -191,6 +224,11 @@ class Game:
         self.progress_tracker = ProgressTracker(self.track.centreline)
         self._reset_game_state()
         self._check_spawn()
+        self.eval_starts = (self._evaluation_starts()
+                            if self.eval_protocol is not None else None)
+        # Learning step of the last scheduled evaluation round (comparison
+        # runs); saved in checkpoints so an interrupted round runs again.
+        self.last_eval_step = 0
         self.agent = DDQNAgent(
             len(self.car.get_state()) + 2, 9,
             epsilon_decay_steps=int(self.TOTAL_TRAIN_STEPS * self.EPSILON_DECAY_FRACTION),
@@ -200,6 +238,11 @@ class Game:
         os.makedirs(os.path.dirname(self.checkpoint_latest_path), exist_ok=True)
         os.makedirs(self.checkpoint_history_dir, exist_ok=True)
 
+        self.load_model()
+        self.best_eval = self._load_best_eval()
+
+        # After the checkpoint checks, so a refused launch leaves the logs
+        # as they were (a header change would move a log aside).
         # One column per reward component of the active design, prefixed so
         # they can't clash with the fixed columns.
         self.episode_log = CsvLogger(
@@ -209,12 +252,17 @@ class Game:
             + [f"reward_{name}" for name in self.reward_design.COMPONENTS])
         self.q_value_log = CsvLogger(os.path.join(log_dir, "q_value_metrics.csv"), [
             "episode", "mean_online_q", "std_online_q", "mean_delta_q", "max_delta_q"])
-        self.eval_log = CsvLogger(os.path.join(log_dir, "eval_metrics.csv"), [
-            "episode", "step", "mean_reward", "mean_checkpoints",
-            "min_checkpoints", "mean_laps", "min_laps", "new_best"])
-
-        self.load_model()
-        self.best_eval = self._load_best_eval()
+        eval_columns = ["episode", "step", "mean_reward", "mean_checkpoints",
+                        "min_checkpoints", "mean_laps", "min_laps"]
+        self.eval_episode_log = None
+        if self.eval_protocol is not None:
+            # One row per evaluation episode, and the round summary.
+            self.eval_episode_log = CsvLogger(
+                os.path.join(log_dir, "eval_episodes.csv"),
+                ["episode", "step", "start", *EVAL_EPISODE_COLUMNS])
+            eval_columns += EVAL_ROUND_COLUMNS
+        self.eval_log = CsvLogger(os.path.join(log_dir, "eval_metrics.csv"),
+                                  eval_columns + ["new_best"])
 
     def _path(self, relative):
         """`relative` inside the run directory, or as is without one."""
@@ -234,10 +282,29 @@ class Game:
                 f"in {game_run.manifest_path(self.run_dir)}")
         return value
 
+    def _manifest_eval_protocol(self, manifest, comparison_requested):
+        """The resumed run's evaluation protocol: the manifest's (None for an
+        ordinary run, or one from before protocols), which must be this
+        code's version, and a comparison run when a design was given."""
+        recorded = manifest.get("eval_protocol")
+        if comparison_requested and recorded is None:
+            raise SystemExit(
+                f"REWARD_DESIGN starts a comparison run (evaluation protocol "
+                f"{game_eval.PROTOCOL_VERSION}), but "
+                f"{game_run.manifest_path(self.run_dir)} is an ordinary run; "
+                f"resume it without REWARD_DESIGN, or use a separate RUN_DIR")
+        if recorded is not None and recorded != game_eval.PROTOCOL_VERSION:
+            raise SystemExit(
+                f"{game_run.manifest_path(self.run_dir)} was evaluated on "
+                f"protocol {recorded!r}, this code runs protocol "
+                f"{game_eval.PROTOCOL_VERSION}; its outcomes can't be mixed")
+        return recorded
+
     def _new_manifest(self):
         return game_run.new_manifest(
             self.seed, self.TOTAL_TRAIN_STEPS, self.track_name,
-            self.reward_design.ID, self.reward_config_name, self.reward_config)
+            self.reward_design.ID, self.reward_config_name, self.reward_config,
+            eval_protocol=self.eval_protocol)
 
     def _start_manifest(self):
         """Write the manifest when the run starts, or check a resumed run
@@ -276,8 +343,11 @@ class Game:
         return not self.headless and self.total_steps % self.render_every == 0
 
     def _logs(self):
-        return (self.episode_log, self.q_value_log, self.eval_log,
-                self.agent.training_log)
+        logs = [self.episode_log, self.q_value_log, self.eval_log,
+                self.agent.training_log]
+        if self.eval_episode_log is not None:
+            logs.append(self.eval_episode_log)
+        return logs
 
     def _budget_spent(self):
         return self.agent.step_count >= self.TOTAL_TRAIN_STEPS
@@ -328,7 +398,10 @@ class Game:
                     continue
                 self._finish_episode(stats)
 
-                if (completed_episode % self.EVAL_EVERY == 0
+                # Comparison runs evaluate on learning steps instead, from
+                # inside the episode (_run_episode), and never stop early.
+                if (self.eval_protocol is None
+                        and completed_episode % self.EVAL_EVERY == 0
                         and not self.agent.is_warming_up()):
                     result = self.evaluate()
                     if result is None:  # window closed mid-evaluation
@@ -368,7 +441,9 @@ class Game:
         pygame.quit()
 
     def evaluate(self):
-        """Run EVAL_EPISODES greedy episodes and record how far they got.
+        """Run an evaluation round of greedy episodes and record how far they
+        got: EVAL_EPISODES from the spawn, or in a comparison run one from
+        each evaluation start under protocol v1 (_evaluate_protocol).
 
         Nothing is stored or learned and epsilon is left alone, so training
         resumes exactly where it was. The round is logged to eval_metrics.csv
@@ -376,6 +451,8 @@ class Game:
         BEST_MODEL_PATH. Returns the EvalResult, or None if the window was
         closed mid-round (that round is discarded).
         """
+        if self.eval_protocol is not None:
+            return self._evaluate_protocol()
         episodes = []
         for _ in range(self.EVAL_EPISODES):
             stats = self._run_episode(training=False)
@@ -400,6 +477,122 @@ class Game:
             self._save_best(result)
         return result
 
+    def _evaluate_protocol(self):
+        """Evaluation protocol v1 (game_eval, issue #29): one greedy episode
+        from each evaluation start, ending on LAP_TARGET laps, crash, stall
+        or MAX_STEPS_PER_EPISODE. Each episode's driving outcome goes to
+        eval_episodes.csv and the round summary to eval_metrics.csv; the
+        best round is still chosen and saved by checkpoints passed."""
+        num_checkpoints = len(self.checkpoints)
+        outcomes = []
+        for start in self.eval_starts:
+            self._reset_game_state(start)
+            stats = self._run_episode(training=False,
+                                      lap_target=game_eval.LAP_TARGET)
+            if stats.quit_requested:
+                return None
+            outcomes.append(game_eval.episode_outcome(
+                stats.termination, stats.reward, stats.checkpoints_passed,
+                num_checkpoints, stats.actions, stats.speeds,
+                stats.min_ray_distance, stats.start_line_steps))
+
+        result = summarize([(o.reward, o.checkpoints_passed) for o in outcomes],
+                           num_checkpoints)
+        summary = game_eval.summarize_round(outcomes)
+        new_best = is_better(result, self.best_eval)
+        lap_time = ("-" if summary.mean_lap_time is None
+                    else f"{summary.mean_lap_time:.1f}")
+        print(f"Eval at step {self.agent.step_count} | "
+              f"Completion: mean {summary.mean_completion:.2f}, "
+              f"min {summary.min_completion:.2f} | "
+              f"Crash {summary.crash_rate:.0%}, stall {summary.stall_rate:.0%}, "
+              f"success {summary.success_rate:.0%} | Lap time: {lap_time}"
+              + (" | new best" if new_best else ""))
+        for index, outcome in enumerate(outcomes):
+            self.eval_episode_log.log(
+                self.episode - 1, self.agent.step_count, index,
+                outcome.termination, outcome.steps, f"{outcome.reward:.2f}",
+                outcome.checkpoints_passed, outcome.laps,
+                f"{outcome.completion:.4f}",
+                ";".join(str(t) for t in outcome.lap_times),
+                f"{outcome.mean_speed:.4f}", f"{outcome.max_speed:.4f}",
+                f"{outcome.min_ray_distance:.4f}",
+                f"{outcome.action_change_rate:.4f}",
+                f"{outcome.steering_reversal_rate:.4f}",
+                f"{outcome.throttle_reversal_rate:.4f}")
+        self.eval_log.log(
+            self.episode - 1, self.agent.step_count, f"{result.mean_reward:.2f}",
+            f"{result.mean_checkpoints:.4f}", result.min_checkpoints,
+            f"{result.mean_laps:.4f}", result.min_laps,
+            summary.episodes, f"{summary.crash_rate:.4f}",
+            f"{summary.stall_rate:.4f}", f"{summary.success_rate:.4f}",
+            f"{summary.mean_completion:.4f}", f"{summary.min_completion:.4f}",
+            "" if summary.mean_lap_time is None
+            else f"{summary.mean_lap_time:.4f}",
+            f"{summary.mean_speed:.4f}", f"{summary.max_speed:.4f}",
+            f"{summary.min_ray_distance:.4f}",
+            f"{summary.action_change_rate:.4f}",
+            f"{summary.steering_reversal_rate:.4f}",
+            f"{summary.throttle_reversal_rate:.4f}", int(new_best))
+        if new_best:
+            self.best_eval = result
+            self._save_best(result)
+        return result
+
+    def _evaluation_starts(self):
+        """The protocol's evaluation starts around this track's spawn, each
+        a valid spawn (game_spawn.spawn_problems)."""
+        def is_valid(x, y, rotation):
+            car = Car(x, y, self.track, rotation)
+            return not spawn_problems(car, self.track)
+        x, y = self.track.starting_position
+        return game_eval.evaluation_starts(
+            x, y, self.track.starting_rotation, is_valid)
+
+    def _round_due(self):
+        """Whether a scheduled evaluation round (comparison runs) is due: the
+        learning steps reached a multiple of EVAL_EVERY_STEPS since the last
+        one. The round at the budget is run() 's final round."""
+        steps = self.agent.step_count
+        return (self.eval_protocol is not None and not self._budget_spent()
+                and steps // self.EVAL_EVERY_STEPS
+                > self.last_eval_step // self.EVAL_EVERY_STEPS)
+
+    def _scheduled_round(self):
+        """Run a scheduled round in the middle of a training episode, which
+        then carries on exactly where it was paused. False if the window was
+        closed during the round."""
+        paused = self._env_state()
+        result = self.evaluate()
+        self._restore_env_state(paused)
+        if result is None:
+            return False
+        self.last_eval_step = self.agent.step_count
+        return True
+
+    def _env_state(self):
+        """Everything an episode in progress keeps outside _run_episode."""
+        return {
+            "car": self.car,
+            "score": self.score,
+            "current_checkpoint_index": self.current_checkpoint_index,
+            "checkpoint_flags": [(cp.is_active, cp.is_passed)
+                                 for cp in self.checkpoints],
+            "reward_design": copy.deepcopy(self.reward_design),
+            "steps_since_checkpoint": self.steps_since_checkpoint,
+            "consecutive_checkpoints": self.consecutive_checkpoints,
+            "current_velocity": self.current_velocity,
+            "highest_speed": self.highest_speed,
+        }
+
+    def _restore_env_state(self, state):
+        state = dict(state)
+        for cp, (active, passed) in zip(self.checkpoints,
+                                        state.pop("checkpoint_flags")):
+            cp.is_active, cp.is_passed = active, passed
+        for name, value in state.items():
+            setattr(self, name, value)
+
     @staticmethod
     def _atomic_torch_save(obj, path):
         """Write to a temp file then rename over `path`, so an interrupt or
@@ -408,11 +601,14 @@ class Game:
         torch.save(obj, tmp_path)
         os.replace(tmp_path, path)
 
-    def _run_episode(self, training=True):
+    def _run_episode(self, training=True, lap_target=None):
         """Step the environment until the episode ends.
 
         Returns an EpisodeStats. With training=False (greedy evaluation)
-        actions are argmax and no experience is stored or learned from. A
+        actions are argmax and no experience is stored or learned from. With
+        a `lap_target`, the episode also ends (termination "success") once
+        that many laps are completed. In a comparison run a training episode
+        pauses for an evaluation round whenever one is due. A
         training episode also ends once the step budget is spent (termination
         None: it is cut short, not logged). Every way an episode can end
         (crash, stall timeout, max steps, budget) falls through to the single
@@ -423,8 +619,15 @@ class Game:
         stats = EpisodeStats(components=dict.fromkeys(
             self.reward_design.COMPONENTS, 0.0))
 
+        num_checkpoints = len(self.checkpoints)
         while stats.steps < self.MAX_STEPS_PER_EPISODE:
             if self.handle_events():
+                stats.quit_requested = True
+                return stats
+            # Checked before the step, so a round runs at the learning step
+            # it is due on, also when that step ended the last episode or a
+            # resumed run was interrupted during the round.
+            if training and self._round_due() and not self._scheduled_round():
                 stats.quit_requested = True
                 return stats
 
@@ -445,6 +648,9 @@ class Game:
                 stats.checkpoints_passed += passes
                 self.steps_since_checkpoint = 0
                 for _ in range(passes):
+                    if self.current_checkpoint_index == 0:
+                        # Steps into the episode, counting this one.
+                        stats.start_line_steps.append(stats.steps + 1)
                     self._handle_checkpoint_passed(
                         self.checkpoints[self.current_checkpoint_index])
             else:
@@ -470,6 +676,11 @@ class Game:
             for name, value in components.items():
                 stats.components[name] += value
             stats.speed_sum += abs(self.car.vel)
+            stats.actions.append(action)
+            stats.speeds.append(abs(self.car.vel))
+            stats.min_ray_distance = min(
+                stats.min_ray_distance,
+                *(d / length for d, length in self.car.closest_ray_distances))
 
             if training:
                 self.agent.store_experience(
@@ -494,6 +705,10 @@ class Game:
                                      else TERMINATION_STALL)
                 if rendering:
                     self.screen_flash()
+                break
+            if (lap_target is not None and game_eval.laps_completed(
+                    stats.checkpoints_passed, num_checkpoints) >= lap_target):
+                stats.termination = TERMINATION_SUCCESS
                 break
             if training and self._budget_spent():
                 break
@@ -604,9 +819,13 @@ class Game:
                 f"Bad spawn {self.track.starting_position} on track "
                 f"{self.track_name}: " + "; ".join(problems))
 
-    def _reset_game_state(self):
-        self.car = Car(*self.track.starting_position,
-                       self.track, self.track.starting_rotation)
+    def _reset_game_state(self, start=None):
+        """Fresh episode with the car at `start` (x, y, rotation in degrees),
+        or at the track's spawn."""
+        if start is None:
+            start = (*self.track.starting_position, self.track.starting_rotation)
+        x, y, rotation = start
+        self.car = Car(x, y, self.track, rotation)
         self.score = 0
         self.current_checkpoint_index = 0
         self.checkpoints = self.track.checkpoints
@@ -724,6 +943,8 @@ class Game:
             "seed": self.seed,
             "reward_design": self.reward_design.ID,
             "reward_config": self.reward_config_name,
+            "eval_protocol": self.eval_protocol,
+            "last_eval_step": self.last_eval_step,
         }
         if self.seed is not None:
             state["rng_state"] = game_run.rng_state()
@@ -795,7 +1016,15 @@ class Game:
                 f"{saved[0]!r} {saved[1]!r} run in "
                 f"{self.checkpoint_latest_path}; set them to match, or use a "
                 f"separate RUN_DIR")
+        if checkpoint.get("eval_protocol") != self.eval_protocol:
+            # Older checkpoints are ordinary runs (no protocol).
+            raise SystemExit(
+                f"{self.checkpoint_latest_path} was evaluated on protocol "
+                f"{checkpoint.get('eval_protocol')!r}, this run on "
+                f"{self.eval_protocol!r} (REWARD_DESIGN given: a comparison "
+                f"run); launch it the same way, or use a separate RUN_DIR")
         self.agent.import_state(checkpoint)
+        self.last_eval_step = checkpoint.get("last_eval_step", 0)
         if "next_episode" in checkpoint:
             self.episode = checkpoint["next_episode"]
         else:
