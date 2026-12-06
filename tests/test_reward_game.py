@@ -239,6 +239,9 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
 
     def recorded_snapshots(self, design_id):
         game = self.make_run("run", seed=5, REWARD_DESIGN=design_id)
+        # Only the final evaluation round, after training: a scheduled round
+        # pauses a training episode midway, which would split its recording.
+        game.EVAL_EVERY_STEPS = game.TOTAL_TRAIN_STEPS + 1
         episodes = []
         design = game.reward_design
         step, reset = design.step, design.reset
@@ -260,14 +263,17 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
     def test_snapshot_signals_match_an_independent_replay(self):
         game, episodes = self.recorded_snapshots("D2")
         centreline = game.track.centreline
-        x, y = game.track.starting_position
+        # Training episodes start at the spawn, evaluation episodes at the
+        # evaluation starts.
+        starts = [tuple(game.track.starting_position)]
+        starts += [(x, y) for x, y, _ in game.eval_starts or ()]
 
         self.assertTrue(episodes)
         for snapshots in episodes:
+            x, y = snapshots[0].before.x, snapshots[0].before.y
+            self.assertIn((x, y), starts)
             tracker = ProgressTracker(centreline)
             tracker.reset(x, y)
-            self.assertEqual((snapshots[0].before.x, snapshots[0].before.y),
-                             (x, y))
             for s in snapshots:
                 projection, delta = tracker.update(s.after.x, s.after.y)
                 self.assertEqual(s.track_progress_delta, delta)
