@@ -48,6 +48,17 @@ class StepSnapshot:
     # Signed angle in radians, wrapped to [-pi, pi), from the car's heading
     # to the direction of that checkpoint (0: pointing straight at it).
     checkpoint_heading_error: float
+    # Shared track signals (game/track_signals.py), at the end of the step.
+    # Track progress along the centreline, px, cumulative across laps.
+    track_progress: float
+    # Its change this step, px (negative when going backwards).
+    track_progress_delta: float
+    # Signed distance from the centreline ÷ local half-width: 0 at the
+    # centre, about ±1 at a wall, positive to the right of travel on screen.
+    lane_offset: float
+    # Signed angle in radians, wrapped to [-pi, pi), from the car's heading
+    # to the centreline tangent (0: driving along the centreline).
+    centreline_heading_error: float
 
     @property
     def episode_over(self):
@@ -102,9 +113,21 @@ class RewardDesign:
         return total(components), components
 
 
+def severity_terminal(s, base, severity):
+    """The terminal penalty D2–D5 share: -(base + severity·(v/max_vel)²) on
+    a crash, -base on a stall (no impact, so not scaled by speed), 0
+    otherwise. A step that both crashes and stalls is a crash."""
+    if s.crashed:
+        return -(base + severity * (s.after.vel / s.max_vel) ** 2)
+    if s.stalled:
+        return -base
+    return 0.0
+
+
 def _designs():
     from .d1 import D1
-    return {design.ID: design for design in (D1,)}
+    from .d2 import D2
+    return {design.ID: design for design in (D1, D2)}
 
 
 def design_ids() -> List[str]:
@@ -114,7 +137,7 @@ def design_ids() -> List[str]:
 def resolve(design_id: Optional[str], config_name: Optional[str]):
     """(design class, config name, config) for the given selection; None
     picks the default. Raises ValueError for an unknown design or config."""
-    design_id = design_id or DEFAULT_DESIGN
+    design_id = (design_id or DEFAULT_DESIGN).upper()
     config_name = config_name or DEFAULT_CONFIG
     designs = _designs()
     if design_id not in designs:
