@@ -13,13 +13,18 @@ class PrioritizedReplayBuffer:
     re-prioritised.
     """
 
-    def __init__(self, capacity, state_size, alpha=0.6):
+    def __init__(self, capacity, state_size, alpha=0.6, reward_size=None):
+        """`reward_size`: None stores one scalar reward per transition; k
+        stores a vector of k reward channels (the D6 agent's safety and
+        progress rewards)."""
         self.capacity = capacity
         self.alpha = alpha
         self.states = np.zeros((capacity, state_size), dtype=np.float32)
         self.next_states = np.zeros((capacity, state_size), dtype=np.float32)
         self.actions = np.zeros(capacity, dtype=np.int64)
-        self.rewards = np.zeros(capacity, dtype=np.float32)
+        self.rewards = np.zeros(
+            capacity if reward_size is None else (capacity, reward_size),
+            dtype=np.float32)
         self.dones = np.zeros(capacity, dtype=np.float32)
         self.priorities = np.zeros(capacity, dtype=np.float64)
         self.pos = 0  # next slot to write

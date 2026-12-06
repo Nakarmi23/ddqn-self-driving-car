@@ -263,10 +263,7 @@ class Game:
         # runs); saved in checkpoints so an interrupted round runs again.
         self.last_eval_step = 0
         self._checkpoint_budget = None  # the loaded checkpoint's, if any
-        self.agent = DDQNAgent(
-            len(self.car.get_state()) + 2, 9,
-            epsilon_decay_steps=int(self.TOTAL_TRAIN_STEPS * self.EPSILON_DECAY_FRACTION),
-            beta_anneal_steps=self.TOTAL_TRAIN_STEPS, log_dir=log_dir)
+        self.agent = self._make_agent(log_dir)
 
         os.makedirs(log_dir, exist_ok=True)
         os.makedirs(os.path.dirname(self.checkpoint_latest_path), exist_ok=True)
@@ -297,6 +294,20 @@ class Game:
             eval_columns += EVAL_ROUND_COLUMNS
         self.eval_log = CsvLogger(os.path.join(log_dir, "eval_metrics.csv"),
                                   eval_columns + ["new_best"])
+
+    def _make_agent(self, log_dir):
+        """DDQNAgent for a single-reward design (D1–D5); the thresholded
+        lexicographic agent for a design with reward channels (D6)."""
+        kwargs = dict(
+            epsilon_decay_steps=int(self.TOTAL_TRAIN_STEPS * self.EPSILON_DECAY_FRACTION),
+            beta_anneal_steps=self.TOTAL_TRAIN_STEPS, log_dir=log_dir)
+        state_size = len(self.car.get_state()) + 2
+        if self.reward_design.CHANNELS is None:
+            return DDQNAgent(state_size, 9, **kwargs)
+        # Imported here so a D1–D5 run never loads it.
+        from ai.lexicographic_agent import LexicographicDDQNAgent
+        return LexicographicDDQNAgent(
+            state_size, 9, threshold=self.reward_design.threshold, **kwargs)
 
     def _path(self, relative):
         """`relative` inside the run directory, or as is without one."""
@@ -728,8 +739,12 @@ class Game:
                 *(d / length for d, length in self.car.closest_ray_distances))
 
             if training:
+                # A design with reward channels (D6) trains its agent on
+                # them; the scalar reward is then only logged.
+                channels = self.reward_design.channel_rewards(components)
                 self.agent.store_experience(
-                    state, action, reward, next_state, episode_over)
+                    state, action, reward if channels is None else channels,
+                    next_state, episode_over)
 
             rendering = self._should_render()
             if rendering:
@@ -831,6 +846,11 @@ class Game:
                 self.agent.online_net, states)
             target_q = self.agent.predict_batch(
                 self.agent.target_net, states)
+            if online_q.ndim == 3:
+                # D6's (n, heads, actions): log the progress head, whose
+                # scale is comparable to the other designs' Q-values (the
+                # safety head lives in [-1, τ]).
+                online_q, target_q = online_q[:, -1], target_q[:, -1]
             delta_q = np.abs(online_q - target_q)
 
             mean_online_q = np.mean(online_q)
