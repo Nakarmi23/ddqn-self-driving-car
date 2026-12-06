@@ -9,6 +9,7 @@ from tests import require_training_stack
 
 require_training_stack()
 
+import torch  # noqa: E402
 from game import Game  # noqa: E402
 from game import reward  # noqa: E402
 from game.game_car import Car  # noqa: E402
@@ -17,6 +18,9 @@ from game.reward.d2 import D2  # noqa: E402
 from game.reward.d3 import D3  # noqa: E402
 from game.reward.d4 import D4  # noqa: E402
 from game.reward.d5 import D5  # noqa: E402
+from game.reward.d6 import D6  # noqa: E402
+from ai.ddqn_agent import DDQNAgent  # noqa: E402
+from ai.lexicographic_agent import LexicographicDDQNAgent  # noqa: E402
 from game.track_signals import ProgressTracker, heading_error, wall_ttc  # noqa: E402
 from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
@@ -348,6 +352,69 @@ class D5GameTest(SeededGameTestCase):
         self.assertIs(resumed.reward_design.config["LANE_GATE"], False)
         self.assertEqual(self.manifest("run")["reward_overrides"],
                          {"LANE_GATE": False})
+
+
+class D6GameTest(SeededGameTestCase):
+    """D6 end to end through a real headless Game (issue #34)."""
+
+    manifest = RewardDesignGameTest.manifest
+    episode_rows = RewardDesignGameTest.episode_rows
+
+    def test_d1_to_d5_use_the_unchanged_ddqn_agent(self):
+        for design in ("D1", "D2", "D3", "D4", "D5"):
+            game = self.make_run(design, REWARD_DESIGN=design)
+            self.assertIs(type(game.agent), DDQNAgent, design)
+            self.assertEqual(game.agent.memory.rewards.ndim, 1, design)
+
+    def test_d6_trains_headless_on_both_channels_and_resumes(self):
+        game = self.make_run("run", seed=4, REWARD_DESIGN="d6")
+        game.STALL_LIMIT = 15  # make stalls happen next to crashes
+        stored = []
+        store = game.agent.store_experience
+
+        def record(state, action, reward, next_state, done):
+            stored.append((reward, done))
+            return store(state, action, reward, next_state, done)
+
+        with mock.patch.object(game.agent, "store_experience", record), \
+                mock.patch("builtins.print"):
+            game.run()
+
+        self.assertIsInstance(game.reward_design, D6)
+        self.assertIsInstance(game.agent, LexicographicDDQNAgent)
+        self.assertEqual(game.agent.threshold, D6.CONFIGS["default"]["TAU"])
+        self.assertEqual(game.agent.step_count, self.BUDGET)
+        manifest = self.manifest("run")
+        self.assertEqual(manifest["status"], "finished")
+        self.assertEqual(manifest["reward_design"], "D6")
+        # Each stored reward is the (safety, progress) pair; safety is -1
+        # exactly on the terminal (crash/stall) transitions.
+        self.assertTrue(stored)
+        for (safety, _), done in stored:
+            self.assertEqual(safety, -1.0 if done else 0.0)
+        self.assertIn(-1.0, [r[0] for r, _ in stored])
+
+        rows = self.episode_rows("run")
+        self.assertTrue(rows)
+        names = ["reward_" + name for name in D6.COMPONENTS]
+        self.assertEqual(list(rows[0])[-3:], names)
+        with open(os.path.join("run", "logs", "training_metrics.csv"),
+                  newline="") as f:
+            metrics = list(csv.DictReader(f))
+        self.assertEqual(len(metrics), self.BUDGET)
+        self.assertIn("loss_safe", metrics[0])
+        self.assertIn("loss_prog", metrics[0])
+        with open(os.path.join("run", "logs", "eval_episodes.csv"),
+                  newline="") as f:
+            self.assertTrue(list(csv.DictReader(f)))
+
+        resumed = self.make_run("run")
+        self.assertIsInstance(resumed.agent, LexicographicDDQNAgent)
+        self.assertEqual(resumed.agent.step_count, self.BUDGET)
+        self.assertEqual(len(resumed.agent.memory), len(game.agent.memory))
+        for key, value in game.agent.online_net.state_dict().items():
+            self.assertTrue(torch.equal(
+                value, resumed.agent.online_net.state_dict()[key]), key)
 
 
 class SharedTrackSignalsGameTest(SeededGameTestCase):

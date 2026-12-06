@@ -101,6 +101,10 @@ class RewardDesign:
     COMPONENTS: Tuple[str, ...] = ()
     FACTORS: Tuple[str, ...] = ()
     CONFIGS: Mapping[str, Mapping[str, float]] = {}
+    # None: the agent learns from the scalar reward (DDQNAgent). Otherwise
+    # ((channel, (component, ...)), ...): the agent learns one reward per
+    # channel, each the sum of its components, in this order (D6).
+    CHANNELS: Optional[Tuple[Tuple[str, Tuple[str, ...]], ...]] = None
 
     def __init__(self, config: Mapping[str, float]):
         default = self.CONFIGS[DEFAULT_CONFIG]
@@ -125,6 +129,14 @@ class RewardDesign:
         components = self.components(snapshot)
         return total(components, self.FACTORS), components
 
+    def channel_rewards(self, components):
+        """The per-channel rewards the agent stores for this step's
+        components, in CHANNELS order (None for a single-channel design)."""
+        if self.CHANNELS is None:
+            return None
+        return tuple(total({name: components[name] for name in names})
+                     for _, names in self.CHANNELS)
+
 
 def severity_terminal(s, base, severity):
     """The terminal penalty D2–D5 share: -(base + severity·(v/max_vel)²) on
@@ -143,7 +155,8 @@ def _designs():
     from .d3 import D3
     from .d4 import D4
     from .d5 import D5
-    return {design.ID: design for design in (D1, D2, D3, D4, D5)}
+    from .d6 import D6
+    return {design.ID: design for design in (D1, D2, D3, D4, D5, D6)}
 
 
 def design_ids() -> List[str]:

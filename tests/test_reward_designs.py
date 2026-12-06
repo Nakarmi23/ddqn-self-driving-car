@@ -8,6 +8,7 @@ from game.reward.d2 import D2
 from game.reward.d3 import D3
 from game.reward.d4 import D4
 from game.reward.d5 import D5
+from game.reward.d6 import D6
 
 
 def pose(vel=0.0, angle=0.0):
@@ -507,6 +508,58 @@ class D5Test(unittest.TestCase):
         self.assertIs(reward.resolve("d5", None)[0], D5)
         for term in ("Rescaling", "steps", "CaRL", "Mysore", "TTC_MAX"):
             self.assertIn(term, module.__doc__)
+
+
+def d6(**config):
+    return D6({**D6.CONFIGS["default"], **config})
+
+
+class D6Test(unittest.TestCase):
+    """D6's reward channels (issue #34); its learner is tested in
+    tests/test_lexicographic_agent.py."""
+
+    def test_safety_is_minus_one_on_crash_or_stall_only(self):
+        design = d6()
+        cases = ((snapshot(progress_delta=5.0), 0.0),
+                 (snapshot(crashed=True), -1.0),
+                 (snapshot(stalled=True), -1.0),
+                 (snapshot(crashed=True, stalled=True), -1.0))
+        for s, safety in cases:
+            self.assertEqual(design.step(s)[1]["safety"], safety)
+
+    def test_progress_channel_is_d2s_progress_plus_terminal(self):
+        constants = {"CRASH_BASE": 30.0, "CRASH_SEVERITY": 7.5}
+        design, base = d6(**constants), d2(**constants)
+        for s in (snapshot(progress_delta=12.0, lane_offset=0.9, ttc=1.0),
+                  snapshot(progress_delta=-3.0, vel=11.0, crashed=True),
+                  snapshot(progress_delta=0.4, stalled=True)):
+            d2_reward, d2_components = base.step(s)
+            _, components = design.step(s)
+
+            self.assertEqual(components["progress"], d2_components["progress"])
+            self.assertEqual(components["terminal"], d2_components["terminal"])
+            self.assertEqual(design.channel_rewards(components),
+                             (components["safety"], d2_reward))
+
+    def test_components_sum_to_the_reward(self):
+        design = d6()
+        for s in (snapshot(progress_delta=7.3),
+                  snapshot(progress_delta=-2.1, vel=11.0, crashed=True)):
+            value, components = design.step(s)
+
+            self.assertEqual(tuple(components), D6.COMPONENTS)
+            self.assertEqual(value, reward.total(components))
+
+    def test_config_holds_tau_and_d2s_default_terminal(self):
+        self.assertEqual(D6.CONFIGS["default"],
+                         {"TAU": -0.2, **D2.CONFIGS["default"]})
+        self.assertEqual(d6(TAU=-0.05).threshold, -0.05)
+        self.assertIs(reward.resolve("d6", None)[0], D6)
+
+    def test_single_reward_designs_have_no_channels(self):
+        for design in (d1(), d2(), d3(), D4(D4.CONFIGS["default"]), d5()):
+            self.assertIsNone(design.channel_rewards(
+                design.step(snapshot(progress_delta=1.0))[1]))
 
 
 if __name__ == "__main__":
