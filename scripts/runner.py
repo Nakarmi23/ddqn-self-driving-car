@@ -130,7 +130,7 @@ _D2_TERMINAL = ("CRASH_BASE", "CRASH_SEVERITY")
 
 # The grids of spec #26, in sweep order. Every constant a grid sets must be
 # a key of its design's config (tests/test_runner.py checks the designs
-# that exist; D5's and D6's keys are fixed here for their modules to use). Edit grids.json, not these, to
+# that exist; D6's keys are fixed here for its module to use). Edit grids.json, not these, to
 # adjust a grid: these are the reference a selection record's grid
 # changes are measured against.
 GRIDS = (

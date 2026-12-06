@@ -88,7 +88,8 @@ class EpisodeStats:
     quit_requested: bool = False
     termination: Optional[str] = None
     speed_sum: float = 0.0  # |v| summed over steps
-    # Per reward component of the active design, summed over steps.
+    # Per reward component of the active design, summed over steps (the
+    # episode log turns a design's FACTORS into per-step means).
     components: Dict[str, float] = dataclasses.field(default_factory=dict)
     # Per step, for evaluation outcomes (game_eval.episode_outcome).
     actions: List[int] = dataclasses.field(default_factory=list)
@@ -790,6 +791,15 @@ class Game:
                               (car.x - before.x, car.y - before.y)),
         )
 
+    def _episode_component(self, stats, name):
+        """A component's episode-log value: its sum over the episode's steps,
+        or its per-step mean for a design's FACTORS (D5's gates), whose sum
+        would only measure episode length."""
+        value = stats.components[name]
+        if name in self.reward_design.FACTORS:
+            return value / stats.steps if stats.steps else 0.0
+        return value
+
     def _finish_episode(self, stats):
         """Bookkeeping for a completed episode: stats, logs, saving."""
         episode_reward = stats.reward
@@ -809,7 +819,8 @@ class Game:
             self.episode, f"{episode_reward:.2f}", stats.steps,
             f"{self.agent.epsilon:.4f}", stats.termination,
             stats.checkpoints_passed, f"{stats.mean_speed:.4f}",
-            *(f"{value:.4f}" for value in stats.components.values()))
+            *(f"{self._episode_component(stats, name):.4f}"
+              for name in self.reward_design.COMPONENTS))
 
         if self.episode % 50 == 0 and len(self.agent.memory) >= 50:
             sample = np.random.choice(
