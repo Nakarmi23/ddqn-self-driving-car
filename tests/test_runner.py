@@ -10,11 +10,16 @@ import tempfile
 import unittest
 from unittest import mock
 
-from game import Game
-from scripts import runner as runner_module
-from scripts.runner import (ConfigScore, GRIDS, Runner, config_label,
+from tests import require_training_stack
+
+require_training_stack()
+
+from game import Game  # noqa: E402
+from game import reward  # noqa: E402
+from scripts import runner as runner_module  # noqa: E402
+from scripts.runner import (ConfigScore, GRIDS, Runner, config_label,  # noqa: E402
                             final_round, score, select)
-from tests.test_run_isolation import SeededGameTestCase
+from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALL_DESIGNS = ("D1", "D2", "D3", "D4", "D5", "D6")
@@ -120,28 +125,44 @@ class GridTest(unittest.TestCase):
         constants = [self.grid("D2").constants(point, {})
                      for point in self.grid("D2").points()]
         self.assertEqual(constants, [
-            {"TERMINAL_LAMBDA": 10, "TERMINAL_ETA": 2.5},
-            {"TERMINAL_LAMBDA": 10, "TERMINAL_ETA": 10},
-            {"TERMINAL_LAMBDA": 30, "TERMINAL_ETA": 7.5},
-            {"TERMINAL_LAMBDA": 30, "TERMINAL_ETA": 30}])
+            {"CRASH_BASE": 10, "CRASH_SEVERITY": 2.5},
+            {"CRASH_BASE": 10, "CRASH_SEVERITY": 10},
+            {"CRASH_BASE": 30, "CRASH_SEVERITY": 7.5},
+            {"CRASH_BASE": 30, "CRASH_SEVERITY": 30}])
+
+    def test_every_grid_point_is_a_valid_config_of_its_design(self):
+        # A name the design doesn't know would make every sweep run exit at
+        # launch (RewardDesign refuses unknown config keys).
+        available = set(reward.design_ids())
+        for grid in GRIDS:
+            if grid.design not in available:
+                continue  # no module yet: its keys can't be checked
+            selections = {
+                up: {"selected": {"constants": reward.resolve(up, None)[2]}}
+                for up in grid.upstream}
+            for point in grid.points():
+                with self.subTest(design=grid.design, point=point):
+                    design, _, config = reward.resolve(grid.design, None)
+                    config.update(grid.constants(point, selections))
+                    design(config)
 
     def test_shared_constants_come_from_upstream_selections(self):
         selections = {
-            "D2": {"selected": {"constants": {"TERMINAL_LAMBDA": 30,
-                                              "TERMINAL_ETA": 7.5}}},
+            "D2": {"selected": {"constants": {"CRASH_BASE": 30,
+                                              "CRASH_SEVERITY": 7.5}}},
             "D4": {"selected": {"constants": {"TTC_MAX": 8, "W_TTC": 0.1,
                                               "W_LANE": 0.1,
-                                              "TERMINAL_LAMBDA": 30,
-                                              "TERMINAL_ETA": 7.5}}}}
+                                              "CRASH_BASE": 30,
+                                              "CRASH_SEVERITY": 7.5}}}}
         d5 = self.grid("D5")
         point = d5.points()[1]
         self.assertEqual(d5.constants(point, selections), {
-            "TERMINAL_LAMBDA": 30, "TERMINAL_ETA": 7.5, "TTC_MAX": 8,
+            "CRASH_BASE": 30, "CRASH_SEVERITY": 7.5, "TTC_MAX": 8,
             "GATE_EPSILON": 0.05, "LANE_GATE": False})
         self.assertEqual(config_label(point), "GATE_EPSILON=0.05,LANE_GATE=off")
         d4 = self.grid("D4").constants(self.grid("D4").points()[0], selections)
         self.assertEqual(d4["W_LANE"], 0.1)
-        self.assertEqual(d4["TERMINAL_ETA"], 7.5)
+        self.assertEqual(d4["CRASH_SEVERITY"], 7.5)
 
 
 class RunnerTestCase(unittest.TestCase):
@@ -207,7 +228,7 @@ class FakeRunnerTest(RunnerTestCase):
                 completion, crash_rate, lap_time]
 
     def test_sweep_selects_every_design_after_its_upstream(self):
-        self.set_score("D2", "TERMINAL_LAMBDA=30,ETA_RATIO=0.25", 0.9, 0.1, 300)
+        self.set_score("D2", "CRASH_BASE=30,SEVERITY_RATIO=0.25", 0.9, 0.1, 300)
         self.set_score("D4", "TTC_MAX=8,W_TTC=0.5", 0.9, 0.1, 300)
 
         ok = self.make_fake_runner(parallel=3).sweep()
@@ -221,18 +242,18 @@ class FakeRunnerTest(RunnerTestCase):
         for design in ("D3", "D4", "D6"):
             for launch in (l for l in launches if l["design"] == design):
                 self.assertIn("D2", launch["selections"])
-                self.assertEqual(launch["constants"]["TERMINAL_LAMBDA"], 30)
-                self.assertEqual(launch["constants"]["TERMINAL_ETA"], 7.5)
+                self.assertEqual(launch["constants"]["CRASH_BASE"], 30)
+                self.assertEqual(launch["constants"]["CRASH_SEVERITY"], 7.5)
         for launch in (l for l in launches if l["design"] == "D5"):
             self.assertIn("D4", launch["selections"])
             self.assertEqual(launch["constants"]["TTC_MAX"], 8)
-            self.assertEqual(launch["constants"]["TERMINAL_ETA"], 7.5)
+            self.assertEqual(launch["constants"]["CRASH_SEVERITY"], 7.5)
         # D1 and D2 don't wait for anything.
         self.assertEqual(launches[0]["selections"], [])
         for design in ALL_DESIGNS:
             self.assertIsNotNone(self.selection(design), design)
         self.assertEqual(self.selection("D4")["inherited"],
-                         {"D2": {"TERMINAL_LAMBDA": 30, "TERMINAL_ETA": 7.5}})
+                         {"D2": {"CRASH_BASE": 30, "CRASH_SEVERITY": 7.5}})
 
     def test_selection_record_applies_the_rule_on_the_final_round(self):
         # Completion tie between 50 and 200, broken by crash rate; then a
@@ -288,8 +309,8 @@ class FakeRunnerTest(RunnerTestCase):
         launched = len(self.launches())
         # D2 swept again, and selected another terminal.
         record = self.selection("D2")
-        record["selected"]["constants"] = {"TERMINAL_LAMBDA": 30,
-                                           "TERMINAL_ETA": 30}
+        record["selected"]["constants"] = {"CRASH_BASE": 30,
+                                           "CRASH_SEVERITY": 30}
         with open(os.path.join(self.root, "sweep", "D2", "selection.json"),
                   "w", encoding="utf-8") as f:
             json.dump(record, f)
@@ -299,8 +320,8 @@ class FakeRunnerTest(RunnerTestCase):
                 with open(os.path.join(path, "manifest.json"), "w",
                           encoding="utf-8") as f:
                     json.dump({"status": "finished", "reward_overrides": {
-                        "TERMINAL_LAMBDA": 10, "TERMINAL_ETA": 2.5,
-                        "BETA_CT": 0.1, "BETA_H": 0.5}}, f)
+                        "CRASH_BASE": 10, "CRASH_SEVERITY": 2.5,
+                        "CROSS_TRACK_WEIGHT": 0.1, "HEADING_WEIGHT": 0.5}}, f)
 
         self.assertFalse(self.make_fake_runner().sweep(["D2", "D3"]))
 

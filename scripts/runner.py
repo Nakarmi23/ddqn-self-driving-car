@@ -30,7 +30,7 @@ in game/reward/ yet is skipped with a message. Each run's output goes to
 
 Grids may be adjusted before a design's sweep starts by writing
 `<root>/grids.json`, mapping a design to new values for any of its axes,
-e.g. {"D3": {"BETA_CT": [0.05, 0.1]}}. It is read once when the runner
+e.g. {"D3": {"CROSS_TRACK_WEIGHT": [0.05, 0.1]}}. It is read once when the runner
 starts. The change is recorded in the design's selection record.
 """
 import argparse
@@ -122,20 +122,23 @@ class Grid:
 def _d2_terminal(point):
     # Swept as λ and the ratio η/λ, so the speed-scaled part is set
     # relative to the fixed one.
-    return {"TERMINAL_LAMBDA": point["TERMINAL_LAMBDA"],
-            "TERMINAL_ETA": point["TERMINAL_LAMBDA"] * point["ETA_RATIO"]}
+    return {"CRASH_BASE": point["CRASH_BASE"],
+            "CRASH_SEVERITY": point["CRASH_BASE"] * point["SEVERITY_RATIO"]}
 
 
-_D2_TERMINAL = ("TERMINAL_LAMBDA", "TERMINAL_ETA")
+_D2_TERMINAL = ("CRASH_BASE", "CRASH_SEVERITY")
 
-# The grids of spec #26, in sweep order. Edit grids.json, not these, to
+# The grids of spec #26, in sweep order. Every constant a grid sets must be
+# a key of its design's config (tests/test_runner.py checks the designs
+# that exist; D5's and D6's keys are fixed here for their modules to use). Edit grids.json, not these, to
 # adjust a grid: these are the reference a selection record's grid
 # changes are measured against.
 GRIDS = (
     Grid("D1", (("CHECKPOINT_BONUS", (25, 50, 100, 200)),)),
-    Grid("D2", (("TERMINAL_LAMBDA", (10, 30)), ("ETA_RATIO", (0.25, 1))),
+    Grid("D2", (("CRASH_BASE", (10, 30)), ("SEVERITY_RATIO", (0.25, 1))),
          derive=_d2_terminal),
-    Grid("D3", (("BETA_CT", (0.1, 0.5)), ("BETA_H", (0.5, 1))),
+    Grid("D3", (("CROSS_TRACK_WEIGHT", (0.1, 0.5)),
+                ("HEADING_WEIGHT", (0.5, 1))),
          inherits={"D2": _D2_TERMINAL}),
     Grid("D4", (("TTC_MAX", (3, 8)), ("W_TTC", (0.1, 0.5))),
          fixed={"W_LANE": 0.1}, inherits={"D2": _D2_TERMINAL}),
@@ -157,7 +160,7 @@ def _format_value(value):
 
 def config_label(point):
     """A grid point's name, used for its run directories:
-    "TERMINAL_LAMBDA=10,ETA_RATIO=0.25"."""
+    "CRASH_BASE=10,SEVERITY_RATIO=0.25"."""
     return ",".join(f"{name}={_format_value(value)}"
                     for name, value in point.items())
 
