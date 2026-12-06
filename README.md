@@ -98,7 +98,15 @@ The reward is pluggable (`game/reward/`, one module per reward design). Two more
 
 Each training episode's row in `logs/episode_rewards.csv` records its termination cause (`crash`, `stall` or `truncation`), checkpoints passed, mean speed and the sum of every reward component of the design (`reward_<component>` columns). A log written with other columns is moved to `episode_rewards.old<N>.csv` rather than appended to.
 
-The manifest records the seed, budget, track, reward design, config name and its constants, and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED`, `TRACK_TEMPLATE`, `REWARD_DESIGN` and `REWARD_CONFIG` then default to the manifest's, and a different value (or config constants changed in code since) is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
+Setting `REWARD_DESIGN` (any design, `D1` included) makes the run a **comparison run**, evaluated on evaluation protocol v1 (ADR 0002) instead of the ordinary single greedy episode every 50 episodes:
+
+- a round every 50k learning steps, plus one when the budget is spent, and no early stop;
+- each round drives one greedy episode from each of 10 fixed evaluation starts (±5 px, ±5° around the spawn, the same for every run and seed), ending on three laps (`success`), crash, stall or the step limit;
+- `logs/eval_episodes.csv` gets one row per evaluation episode (termination, checkpoints, completion, lap times, mean/max speed, minimum normalised ray distance, action-change, steering-reversal and throttle-reversal rates per 100 steps), and `logs/eval_metrics.csv` one summary row per round (crash, stall and success rates, mean/min completion, mean lap time, and means of the rest).
+
+Without `REWARD_DESIGN`, evaluation and early stop work as before. The best round is chosen the same way in both.
+
+The manifest records the seed, budget, track, reward design, config name and its constants, evaluation protocol version (null for an ordinary run), and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED`, `TRACK_TEMPLATE`, `REWARD_DESIGN` and `REWARD_CONFIG` then default to the manifest's, and a different value (or config constants changed in code since) is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
 
 ### Game Features
 
