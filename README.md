@@ -122,7 +122,7 @@ python -m scripts.runner full --parallel 4    # 5 seeds × 1M steps from each se
 
 Runs live in `runs/<sweep|full>/<design>/<config>/seed<N>/`, each with its manifest and a `runner.log` of its output. Finished runs (per manifest) are skipped and unfinished ones resume, so a mode can be stopped (Ctrl+C) and rerun freely. The sweep goes D1, D2 → D3, D4, D6 → D5: D3–D6 take D2's selected terminal, D5 also D4's `TTC_MAX`, and a design starts only once those selections exist. When all of a design's sweep runs have finished, the config whose final evaluation round, averaged over the sweep seeds, has the highest completion, then the lowest crash rate, then the lowest lap time, is written to `runs/sweep/<design>/selection.json` (deleting it only re-scores the finished runs; move the design's run directories away to sweep it anew). A run directory whose manifest records other constants or another budget (say, after an upstream design was selected again) is never reused: the runner stops that design and says which directory to move away. `full` refuses a design without one. Designs with no module in `game/reward/` yet are skipped with a message.
 
-To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3": {"BETA_CT": [0.05, 0.1]}}` (read when the runner starts); the selection record lists the grid used and the changes from the spec's.
+To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3": {"CROSS_TRACK_WEIGHT": [0.05, 0.1]}}` (read when the runner starts); the selection record lists the grid used and the changes from the spec's.
 
 ### Game Features
 
