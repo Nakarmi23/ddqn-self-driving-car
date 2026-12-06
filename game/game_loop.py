@@ -16,6 +16,7 @@ from typing import Dict, List, Optional
 import copy
 import dataclasses
 import glob
+import json
 import os
 
 
@@ -55,6 +56,20 @@ def _env_nonnegative_int(name):
     if number < 0:
         raise SystemExit(f"{name}={os.environ[name]!r}: expected a non-negative integer")
     return number
+
+
+def _env_json_object(name):
+    """Optional env var holding a JSON object: None when unset or empty."""
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise SystemExit(f"{name}={os.environ[name]!r}: expected a JSON object")
+    return parsed
 
 
 TERMINATION_CRASH = game_eval.TERMINATION_CRASH
@@ -168,6 +183,13 @@ class Game:
         # its named configs, REWARD_CONFIG (default "default").
         design_id = os.environ.get("REWARD_DESIGN", "").strip().upper() or None
         config_name = os.environ.get("REWARD_CONFIG", "").strip() or None
+        # REWARD_CONSTANTS: a JSON object of constants that override the
+        # named config's (the runner's sweep configs, issue #35).
+        overrides = _env_json_object("REWARD_CONSTANTS")
+        # TRAIN_STEPS: the training budget in learning steps (default
+        # TOTAL_TRAIN_STEPS). A resumed run must give its budget again:
+        # _start_manifest and run() refuse another.
+        budget = _env_positive_int("TRAIN_STEPS", None)
         # Choosing a design makes this a comparison run, evaluated on the
         # versioned protocol (issue #29); without one, as before.
         self.eval_protocol = (game_eval.PROTOCOL_VERSION
@@ -186,13 +208,24 @@ class Game:
             config_name = self._matching_manifest_value(
                 manifest, "reward_config", "REWARD_CONFIG", config_name,
                 missing=reward_designs.DEFAULT_CONFIG)
+            overrides = self._matching_manifest_value(
+                manifest, "reward_overrides", "REWARD_CONSTANTS", overrides,
+                missing={})
+        if budget is not None:
+            # Before the agent is built: the epsilon and PER beta schedules
+            # are spread over the budget.
+            self.TOTAL_TRAIN_STEPS = budget
+        self.reward_overrides = dict(overrides or {})
         if self.track_name is None:
             self.track_name = "template5"
         try:
             design, self.reward_config_name, self.reward_config = (
                 reward_designs.resolve(design_id, config_name))
+            self.reward_config.update(self.reward_overrides)
+            self.reward_design = design(self.reward_config)
         except ValueError as error:
-            raise SystemExit(f"REWARD_DESIGN/REWARD_CONFIG: {error}")
+            raise SystemExit(
+                f"REWARD_DESIGN/REWARD_CONFIG/REWARD_CONSTANTS: {error}")
         if (manifest is not None and "reward_constants" in manifest
                 and manifest["reward_constants"] != self.reward_config):
             # The config's constants changed in code since the run started:
@@ -202,7 +235,6 @@ class Game:
                 f"{self.reward_config}, but the run started with "
                 f"{manifest['reward_constants']} "
                 f"({game_run.manifest_path(self.run_dir)})")
-        self.reward_design = design(self.reward_config)
         if self.seed is not None:
             # Before anything random: the networks' initial weights included.
             game_run.seed_everything(self.seed)
@@ -229,6 +261,7 @@ class Game:
         # Learning step of the last scheduled evaluation round (comparison
         # runs); saved in checkpoints so an interrupted round runs again.
         self.last_eval_step = 0
+        self._checkpoint_budget = None  # the loaded checkpoint's, if any
         self.agent = DDQNAgent(
             len(self.car.get_state()) + 2, 9,
             epsilon_decay_steps=int(self.TOTAL_TRAIN_STEPS * self.EPSILON_DECAY_FRACTION),
@@ -304,7 +337,8 @@ class Game:
         return game_run.new_manifest(
             self.seed, self.TOTAL_TRAIN_STEPS, self.track_name,
             self.reward_design.ID, self.reward_config_name, self.reward_config,
-            eval_protocol=self.eval_protocol)
+            eval_protocol=self.eval_protocol,
+            reward_overrides=self.reward_overrides)
 
     def _start_manifest(self):
         """Write the manifest when the run starts, or check a resumed run
@@ -359,6 +393,15 @@ class Game:
         is written at the start and marked finished at the budget or the
         early stop; an interrupted run stays "running"."""
         self._start_manifest()
+        if (self._checkpoint_budget is not None
+                and self._checkpoint_budget != self.TOTAL_TRAIN_STEPS):
+            # Without a run directory there is no manifest to catch this, and
+            # the epsilon and beta schedules would change mid-run.
+            raise SystemExit(
+                f"Training budget {self.TOTAL_TRAIN_STEPS} does not match "
+                f"budget={self._checkpoint_budget} in "
+                f"{self.checkpoint_latest_path}; set TRAIN_STEPS to match, "
+                f"or use a separate RUN_DIR")
         if self.run_dir and self._run_finished():
             # Finished at the budget or the early stop: rerunning the same
             # command (a sweep script, say) must not train it further.
@@ -946,6 +989,8 @@ class Game:
             "seed": self.seed,
             "reward_design": self.reward_design.ID,
             "reward_config": self.reward_config_name,
+            "reward_constants": self.reward_config,
+            "budget": self.TOTAL_TRAIN_STEPS,
             "eval_protocol": self.eval_protocol,
             "last_eval_step": self.last_eval_step,
         }
@@ -1019,6 +1064,15 @@ class Game:
                 f"{saved[0]!r} {saved[1]!r} run in "
                 f"{self.checkpoint_latest_path}; set them to match, or use a "
                 f"separate RUN_DIR")
+        if ("reward_constants" in checkpoint
+                and checkpoint["reward_constants"] != self.reward_config):
+            # Same config name, other constants (REWARD_CONSTANTS, or the
+            # config edited in code): one run must not train on two rewards.
+            raise SystemExit(
+                f"{self.reward_design.ID} constants {self.reward_config} do "
+                f"not match {checkpoint['reward_constants']} in "
+                f"{self.checkpoint_latest_path}; set REWARD_CONSTANTS to "
+                f"match, or use a separate RUN_DIR")
         if checkpoint.get("eval_protocol") != self.eval_protocol:
             # Older checkpoints are ordinary runs (no protocol).
             raise SystemExit(
@@ -1026,6 +1080,8 @@ class Game:
                 f"{checkpoint.get('eval_protocol')!r}, this run on "
                 f"{self.eval_protocol!r} (REWARD_DESIGN given: a comparison "
                 f"run); launch it the same way, or use a separate RUN_DIR")
+        # Checked in run(), once the budget is final.
+        self._checkpoint_budget = checkpoint.get("budget")
         self.agent.import_state(checkpoint)
         self.last_eval_step = checkpoint.get("last_eval_step", 0)
         if "next_episode" in checkpoint:
