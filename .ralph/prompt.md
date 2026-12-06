@@ -1,0 +1,6 @@
+- Never run `python main.py` or a full training run: it trains for 1M steps and needs a display. To exercise the training loop, write a unittest with a tiny step budget, like the existing tests under `tests/`.
+- Never commit changes under `models/` or `logs/`. They are training artifacts that change whenever training runs; if a test or command touched them, restore them with `git checkout -- models logs` (and delete new files there) before committing.
+- Code must run on Python 3.9 (the checks use it): no `match`, no `X | Y` type unions at runtime, no other 3.10+ only syntax or stdlib APIs.
+- Tests are stdlib `unittest`, not pytest. Set `SDL_VIDEODRIVER=dummy` before importing pygame in a test, as the existing tests do.
+- After adding or editing a track template, `python -m scripts.check_spawns` must pass.
+- Don't add dependencies to `requirements.txt` unless the Ticket asks for one; the sandbox can only reach PyPI.
