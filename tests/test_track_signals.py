@@ -292,6 +292,11 @@ def car_facing_wall(gap, vel):
 
 
 class WallTtcTest(unittest.TestCase):
+    """A Car heading +x has angle -pi/2; moving at v px/step along its
+    heading displaces it by (v, 0)."""
+
+    def ttc(self, car, motion):
+        return wall_ttc(car.front_ray_hits(), car.angle, motion)
 
     def test_head_on_wall_at_a_known_distance_and_speed(self):
         car = car_facing_wall(gap=60.0, vel=10.0)
@@ -299,7 +304,7 @@ class WallTtcTest(unittest.TestCase):
         self.assertAlmostEqual(car.front.x, 215.0)
         # Centre ray: 60 px at 10 px/step. The ±20° rays reach the wall at
         # 60/cos20° but close at 10·cos20°, so 6.8 steps; ±30°: 8; ±40°: 10.2.
-        self.assertAlmostEqual(wall_ttc(car.front_ray_hits(), car.vel), 6.0)
+        self.assertAlmostEqual(self.ttc(car, (10.0, 0.0)), 6.0)
 
     def test_only_the_rays_that_reach_the_wall_count(self):
         # At 100 px only the 130 px centre ray reaches the wall; the 100 px
@@ -308,21 +313,27 @@ class WallTtcTest(unittest.TestCase):
 
         hits = [d < length for _, d, length in car.front_ray_hits()]
         self.assertEqual(hits, [False, False, True, False, False])
-        self.assertAlmostEqual(wall_ttc(car.front_ray_hits(), car.vel),
-                               100.0 / 15.0)
+        self.assertAlmostEqual(self.ttc(car, (15.0, 0.0)), 100.0 / 15.0)
 
     def test_oblique_ray_uses_the_speed_component_along_it(self):
-        ttc = wall_ttc([(-50, 45.0, 90), (-90, 130.0, 130)], 10.0)
+        ttc = wall_ttc([(-50, 45.0, 90), (-90, 130.0, 130)], -math.pi / 2,
+                       (10.0, 0.0))
 
         self.assertAlmostEqual(ttc, 45.0 / (10.0 * math.cos(math.radians(40))))
 
+    def test_speed_is_the_actual_motion_so_drift_slows_the_closing(self):
+        # Drifting at traction 0.5 moves the car half its vel along its
+        # heading, so it reaches the wall in twice the steps.
+        car = car_facing_wall(gap=60.0, vel=10.0)
+
+        self.assertAlmostEqual(self.ttc(car, (5.0, 0.0)), 12.0)
+
     def test_undefined_when_moving_away_stopped_or_nothing_in_range(self):
-        self.assertIsNone(wall_ttc(car_facing_wall(60.0, -5.0)
-                                   .front_ray_hits(), -5.0))
-        self.assertIsNone(wall_ttc(car_facing_wall(60.0, 0.0)
-                                   .front_ray_hits(), 0.0))
+        car = car_facing_wall(gap=60.0, vel=-5.0)
+        self.assertIsNone(self.ttc(car, (-5.0, 0.0)))
+        self.assertIsNone(self.ttc(car, (0.0, 0.0)))
         far = car_facing_wall(gap=200.0, vel=15.0)
-        self.assertIsNone(wall_ttc(far.front_ray_hits(), far.vel))
+        self.assertIsNone(self.ttc(far, (15.0, 0.0)))
 
     def test_front_rays_are_the_five_from_minus_120_to_minus_50(self):
         from game.game_car import Car
