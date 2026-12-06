@@ -42,7 +42,7 @@ The car's signed distance from the centreline as a fraction of the local half-wi
 _Avoid_: cross-track error, lateral error
 
 **Wall TTC**:
-Steps until the car would hit a wall straight along one of its five front rays: hit distance ÷ the car's speed along that ray, the minimum over rays that hit a wall while closing. Undefined when no front ray hits a wall the car is closing on. The rays' reach caps it at about 9 steps at top speed.
+Steps until the car would hit a wall straight along one of its five front rays: hit distance ÷ the car's speed along that ray, the minimum over rays that hit a wall while closing. Undefined when no front ray hits a wall the car is closing on. At top speed the rays can't see it above about 9 steps.
 _Avoid_: TTC in seconds, time to impact
 
 ## Evaluation

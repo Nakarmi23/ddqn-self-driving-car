@@ -743,7 +743,8 @@ class Game:
             lane_offset=projection.lane_offset,
             centreline_heading_error=heading_error(
                 car.angle, projection.tangent),
-            wall_ttc=wall_ttc(car.front_ray_hits(), car.vel),
+            wall_ttc=wall_ttc(car.front_ray_hits(), car.angle,
+                              (car.x - before.x, car.y - before.y)),
         )
 
     def _finish_episode(self, stats):
