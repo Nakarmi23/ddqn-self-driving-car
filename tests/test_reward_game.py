@@ -353,7 +353,8 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
                     heading_error(s.after.angle, projection.tangent))
                 self.assertEqual(s.wall_ttc, wall_ttc(
                     [(offset,) + tuple(s.ray_hits[i])
-                     for i, offset in Car.FRONT_RAYS], s.after.vel))
+                     for i, offset in Car.FRONT_RAYS], s.after.angle,
+                    (s.after.x - s.before.x, s.after.y - s.before.y)))
                 # The car never leaves the corridor by much before crashing.
                 self.assertLess(abs(s.lane_offset), 1.5)
 

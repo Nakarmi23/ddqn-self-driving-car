@@ -17,9 +17,12 @@ Rescaling of the literature into this track's units (px, steps):
   is counted in steps: TTC_MAX is a number of steps, swept directly
   (spec #26: {3, 8}), not converted from the 3 s (Li & Czarnecki) or 7 s
   (Zhu et al.) of the literature, since a step has no fixed duration in
-  seconds here. The rays' reach caps TTC at about 130 px ÷ 15 px/step ≈ 9
-  steps at top speed, so TTC_MAX above that would never be reached. The
-  0.1 floor caps the penalty at W_TTC·log(10) ≈ 2.3·W_TTC per step.
+  seconds here. At top speed the rays (90–130 px) can't see a TTC above
+  about 130 ÷ 15 ≈ 9 steps, and the side rays' reach is already below
+  TTC_MAX = 8 at that speed (e.g. 100 ÷ (15·cos 20°) ≈ 7.1), so a wall
+  entering one of them can switch the penalty on at a small non-zero value
+  rather than from 0. At lower speeds TTC can be far above 9. The 0.1
+  floor caps the penalty at W_TTC·log(10) ≈ 2.3·W_TTC per step.
 - W_TTC. Abouelazm's Eq. (17) weights the risk term against progress;
   progress here is at most 1 per step, so W_TTC = 0.1 (sweep {0.1, 0.5})
   makes the worst risk step cost about a quarter of a full-speed step of
