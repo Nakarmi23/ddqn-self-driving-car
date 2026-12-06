@@ -10,10 +10,12 @@ require_training_stack()
 
 from game import Game  # noqa: E402
 from game import reward  # noqa: E402
+from game.game_car import Car  # noqa: E402
 from game.reward.d1 import D1  # noqa: E402
 from game.reward.d2 import D2  # noqa: E402
 from game.reward.d3 import D3  # noqa: E402
-from game.track_signals import ProgressTracker, heading_error  # noqa: E402
+from game.reward.d4 import D4  # noqa: E402
+from game.track_signals import ProgressTracker, heading_error, wall_ttc  # noqa: E402
 from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 ALT_CONFIG = {**D1.CONFIGS["default"], "CHECKPOINT_BONUS": 25}
@@ -274,6 +276,33 @@ class D3GameTest(SeededGameTestCase):
         self.assertIn("stall", {row["termination"] for row in rows})
 
 
+class D4GameTest(SeededGameTestCase):
+    """D4 end to end through a real headless Game (issue #32)."""
+
+    manifest = RewardDesignGameTest.manifest
+    episode_rows = RewardDesignGameTest.episode_rows
+
+    def test_d4_trains_headless_and_logs_its_components(self):
+        game = self.make_run("run", seed=3, REWARD_DESIGN="d4")
+        with mock.patch("builtins.print"):
+            game.run()
+
+        self.assertIsInstance(game.reward_design, D4)
+        manifest = self.manifest("run")
+        self.assertEqual(manifest["status"], "finished")
+        self.assertEqual(manifest["reward_design"], "D4")
+        self.assertEqual(manifest["reward_constants"], D4.CONFIGS["default"])
+        rows = self.episode_rows("run")
+        self.assertTrue(rows)
+        names = ["reward_" + name for name in D4.COMPONENTS]
+        self.assertEqual(list(rows[0])[-4:], names)
+        for row in rows:
+            self.assertAlmostEqual(sum(float(row[n]) for n in names),
+                                   float(row["reward"]), delta=0.021)
+            self.assertLessEqual(float(row["reward_ttc"]), 0.0)
+            self.assertLessEqual(float(row["reward_lane"]), 0.0)
+
+
 class SharedTrackSignalsGameTest(SeededGameTestCase):
     """Game computes the track signals once, outside every design."""
 
@@ -322,6 +351,9 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
                 self.assertEqual(
                     s.centreline_heading_error,
                     heading_error(s.after.angle, projection.tangent))
+                self.assertEqual(s.wall_ttc, wall_ttc(
+                    [(offset,) + tuple(s.ray_hits[i])
+                     for i, offset in Car.FRONT_RAYS], s.after.vel))
                 # The car never leaves the corridor by much before crashing.
                 self.assertLess(abs(s.lane_offset), 1.5)
 
@@ -333,6 +365,26 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
             _, components = design.step(s)
             self.assertEqual(components["progress"],
                              s.track_progress_delta / s.max_vel)
+
+    def test_d4_reads_the_shared_signals(self):
+        _, episodes = self.recorded_snapshots("D4")
+        # The test's short, slow warm-up episodes keep TTC far above any
+        # swept TTC_MAX, so a large one makes the penalty fire here.
+        ttc_max = 1000.0
+        design = D4({**D4.CONFIGS["default"], "TTC_MAX": ttc_max})
+        ttcs = [s.wall_ttc for snapshots in episodes for s in snapshots]
+
+        self.assertTrue(any(t is None for t in ttcs))
+        self.assertTrue(any(t is not None and t < ttc_max for t in ttcs))
+        for s in (s for snapshots in episodes for s in snapshots):
+            _, components = design.step(s)
+            self.assertEqual(components["progress"],
+                             s.track_progress_delta / s.max_vel)
+            self.assertEqual(components["lane"], -0.1 * abs(s.lane_offset))
+            if s.wall_ttc is None or s.wall_ttc >= ttc_max:
+                self.assertEqual(components["ttc"], 0.0)
+            else:
+                self.assertLess(components["ttc"], 0.0)
 
     def test_spawn_starts_just_behind_the_start_line_on_every_track(self):
         from game.game_track import Track

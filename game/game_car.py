@@ -13,6 +13,28 @@ from .game_track import Track
 class Car:
     _original_image = None  # see _sprite()
 
+    # The 12 rays, in state-vector order: (origin hitbox point, angle offset
+    # in degrees from the visual angle, length in px; None is ray_length).
+    # Offset -90 points straight ahead.
+    RAYS = (
+        ("right_center", 0, None),
+        ("front_right", -30, None),
+        ("back_right", 30, 60),
+        ("front", -120, 90),
+        ("front", -110, 100),
+        ("front", -90, 130),
+        ("front", -70, 100),
+        ("front", -50, 90),
+        ("back", 90, 70),
+        ("back_left", 135, 60),
+        ("front_left", -135, None),
+        ("left_center", 180, None),
+    )
+    # Indices and offsets of the rays leaving the car's front, the ones wall
+    # TTC reads (game/track_signals.py).
+    FRONT_RAYS = tuple((i, offset) for i, (origin, offset, _) in
+                       enumerate(RAYS) if origin == "front")
+
     def __init__(self, x, y, track: Track, rotation=0,):
         # Physics properties
         self.x = x
@@ -72,6 +94,12 @@ class Car:
         normalized_drift_angle = self.drift_angle / math.pi
 
         return normalized_ray_distances + [normalized_vel, traction, normalized_drift_angle]
+
+    def front_ray_hits(self):
+        """(angle offset in degrees, hit distance, ray length) for each ray
+        leaving the car's front, from the last cast_rays()."""
+        return [(offset,) + tuple(self.closest_ray_distances[i])
+                for i, offset in self.FRONT_RAYS]
 
     def accelerate(self, direction):
         """Direction: 1=forward, -1=reverse"""
@@ -134,19 +162,9 @@ class Car:
     def cast_rays(self):
         """Cast rays from precise hitbox points with visual alignment"""
         ray_definition = [
-            (self.right_center, 0, self.ray_length),
-            (self.front_right, -30, self.ray_length),
-            (self.back_right, 30, 60),
-            (self.front, -120, 90),
-            (self.front, -110, 100),
-            (self.front, -90, 130),
-            (self.front, -70, 100),
-            (self.front, -50, 90),
-            (self.back, 90, 70),
-            (self.back_left, 135, 60),
-            (self.front_left, -135, self.ray_length),
-            (self.left_center, 180, self.ray_length)
-        ]
+            (getattr(self, origin), angle_offset,
+             self.ray_length if length is None else length)
+            for origin, angle_offset, length in self.RAYS]
 
         self.closest_rays = []
         self.closest_ray_distances = []

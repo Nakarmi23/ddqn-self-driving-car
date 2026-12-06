@@ -14,6 +14,13 @@ so no two designs see different versions of the same signal.
   the right of the direction of travel as drawn on screen (y down).
 - Heading error: signed angle, wrapped to [-pi, pi), from the car's heading
   to the centreline tangent at its projection; 0 when driving along it.
+- Wall TTC, in steps (`wall_ttc`): over the five rays leaving the car's front
+  (offsets -120° to -50°), hit distance ÷ the car's speed component along
+  that ray, minimum over the rays that hit a wall while closing on it;
+  undefined (None) when no ray hits or the car isn't closing on any hit.
+  The horizon is the rays' reach: the 130 px centre ray ÷ 15 px/step ≈ 9
+  steps at top speed. It is a geometric signal, not a track one, but it is
+  shared the same way.
 
 Projection. A plain closest-point projection onto a polyline jumps at
 every bend: on the inside of a corner the foot point leaps across the
@@ -180,6 +187,28 @@ def heading_error(angle, tangent):
     space is angle + pi/2 (see Game._angle_to_checkpoint)."""
     heading = angle + math.pi / 2
     return (tangent - heading + math.pi) % (2 * math.pi) - math.pi
+
+
+def wall_ttc(front_rays, vel):
+    """Wall time-to-collision in steps, or None when undefined.
+
+    `front_rays` holds (angle offset in degrees, hit distance, ray length)
+    per front ray; offset -90 is straight ahead, and a ray hit a wall when
+    its distance is below its length. `vel` is the car's signed speed along
+    its heading in px/step, so its component along a ray at `offset` is
+    vel·cos(offset + 90°). Lateral drift is not part of the speed.
+    """
+    ttc = None
+    for offset, distance, length in front_rays:
+        if distance >= length:
+            continue  # nothing in range on this ray
+        closing = vel * math.cos(math.radians(offset + 90))
+        if closing <= 0:
+            continue  # moving away from (or parallel to) the hit
+        steps = distance / closing
+        if ttc is None or steps < ttc:
+            ttc = steps
+    return ttc
 
 
 class ProgressTracker:

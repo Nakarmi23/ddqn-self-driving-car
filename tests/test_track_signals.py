@@ -4,7 +4,7 @@ import unittest
 
 from game.game_checkpoint import Checkpoint
 from game.track_signals import (Centreline, ProgressTracker, WINDOW,
-                                heading_error)
+                                heading_error, wall_ttc)
 
 HALF = 30.0  # corridor half-width
 
@@ -269,6 +269,66 @@ class HeadingErrorTest(unittest.TestCase):
         self.assertAlmostEqual(heading_error(along + math.pi, tangent), -math.pi)
         down = centreline.project(800, 300).tangent
         self.assertAlmostEqual(heading_error(along, down), math.pi / 2)
+
+
+
+def car_facing_wall(gap, vel):
+    """A Car heading +x whose front point is `gap` px from a long vertical
+    wall, moving at `vel` px/step."""
+    import os
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    from types import SimpleNamespace
+    from game.game_car import Car
+    from game.game_grid import SpatialGrid
+    from game.game_wall import Wall
+
+    x, y = 200.0, 300.0
+    grid = SpatialGrid()
+    grid.add_wall(Wall(x + 15 + gap, 0, x + 15 + gap, 600))
+    track = SimpleNamespace(checkpoints=[], walls=[], walls_grid=grid)
+    car = Car(x, y, track, rotation=-90)  # heading +x
+    car.vel = vel
+    return car
+
+
+class WallTtcTest(unittest.TestCase):
+
+    def test_head_on_wall_at_a_known_distance_and_speed(self):
+        car = car_facing_wall(gap=60.0, vel=10.0)
+
+        self.assertAlmostEqual(car.front.x, 215.0)
+        # Centre ray: 60 px at 10 px/step. The ±20° rays reach the wall at
+        # 60/cos20° but close at 10·cos20°, so 6.8 steps; ±30°: 8; ±40°: 10.2.
+        self.assertAlmostEqual(wall_ttc(car.front_ray_hits(), car.vel), 6.0)
+
+    def test_only_the_rays_that_reach_the_wall_count(self):
+        # At 100 px only the 130 px centre ray reaches the wall; the 100 px
+        # ±20° rays would need 100/cos20° ≈ 106 px.
+        car = car_facing_wall(gap=100.0, vel=15.0)
+
+        hits = [d < length for _, d, length in car.front_ray_hits()]
+        self.assertEqual(hits, [False, False, True, False, False])
+        self.assertAlmostEqual(wall_ttc(car.front_ray_hits(), car.vel),
+                               100.0 / 15.0)
+
+    def test_oblique_ray_uses_the_speed_component_along_it(self):
+        ttc = wall_ttc([(-50, 45.0, 90), (-90, 130.0, 130)], 10.0)
+
+        self.assertAlmostEqual(ttc, 45.0 / (10.0 * math.cos(math.radians(40))))
+
+    def test_undefined_when_moving_away_stopped_or_nothing_in_range(self):
+        self.assertIsNone(wall_ttc(car_facing_wall(60.0, -5.0)
+                                   .front_ray_hits(), -5.0))
+        self.assertIsNone(wall_ttc(car_facing_wall(60.0, 0.0)
+                                   .front_ray_hits(), 0.0))
+        far = car_facing_wall(gap=200.0, vel=15.0)
+        self.assertIsNone(wall_ttc(far.front_ray_hits(), far.vel))
+
+    def test_front_rays_are_the_five_from_minus_120_to_minus_50(self):
+        from game.game_car import Car
+
+        self.assertEqual([offset for _, offset in Car.FRONT_RAYS],
+                         [-120, -110, -90, -70, -50])
 
 
 if __name__ == "__main__":
