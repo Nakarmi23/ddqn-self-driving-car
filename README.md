@@ -93,7 +93,7 @@ The reward is pluggable (`game/reward/`, one module per reward design). Two more
 
 | Variable | Effect |
 |---|---|
-| `REWARD_DESIGN=ID` | The reward design, case-insensitive: `D1` (default, the progress-led reward of ADR 0001), `D2` (track progress along the centreline with a speed²-scaled crash penalty) or `D3` (speed along the centreline tangent minus a lane-offset penalty, with D2's crash penalty) |
+| `REWARD_DESIGN=ID` | The reward design, case-insensitive: `D1` (default, the progress-led reward of ADR 0001), `D2` (track progress along the centreline with a speed²-scaled crash penalty), `D3` (speed along the centreline tangent minus a lane-offset penalty, with D2's crash penalty), `D4` (D2 minus wall-TTC and lane-offset penalties) or `D6` (a thresholded lexicographic DDQN: a safety head on a −1 crash/stall reward, thresholded at `TAU`, ranked above a progress head on D2's reward) |
 | `REWARD_CONFIG=name` | One of that design's named configs, default `default` (for D1, the constants the project has always used) |
 | `REWARD_CONSTANTS='{"CHECKPOINT_BONUS": 50}'` | A JSON object of constants that override the named config's (how the runner launches sweep configs) |
 | `TRAIN_STEPS=N` | The training budget in learning steps, default 1,000,000 |
@@ -162,3 +162,5 @@ The project uses a Double Deep Q-Network (DDQN) for the AI agent, which includes
 - Target network for stable learning
 - Epsilon-greedy exploration strategy
 - State representation including car position, velocity, and checkpoint information
+
+Reward design D6 trains a different learner, `ai/lexicographic_agent.py` (`LexicographicDDQNAgent`, Li & Czarnecki 2019): a shared hidden layer with a safety and a progress Q-head, a replay buffer holding both rewards, and actions chosen as the progress argmax among those maximising `min(TAU, Q_safe)`. Its `logs/training_metrics.csv` adds per-head losses and TD errors. Every other design uses `DDQNAgent`.

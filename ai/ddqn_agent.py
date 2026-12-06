@@ -38,6 +38,8 @@ class DDQNAgent:
     # Soft (Polyak) target update rate, applied after every learning step.
     TARGET_TAU = 0.01
     LOG_EVERY = 1000  # learning steps between stdout progress lines
+    # Columns of logs/training_metrics.csv, one row per learning step.
+    TRAINING_LOG_COLUMNS = ("step", "loss", "avg_td_error")
 
     def __init__(self, state_size, action_size, epsilon_decay_steps=400_000,
                  beta_anneal_steps=1_000_000, log_dir="logs"):
@@ -49,8 +51,7 @@ class DDQNAgent:
         # (Schaul et al. 2015), so the bias correction is full by the end.
         self.priority_beta_start = 0.4
         self.beta_anneal_steps = beta_anneal_steps
-        self.memory = PrioritizedReplayBuffer(
-            self.MEMORY_CAPACITY, state_size, alpha=self.priority_alpha)
+        self.memory = self._make_memory()
 
         self.gamma = 0.99
         # Linear schedule: epsilon_start -> epsilon_min over
@@ -72,8 +73,8 @@ class DDQNAgent:
         self.device = get_device()
         print(f"[DDQNAgent] Using device: {self.device}")
 
-        self.online_net = QNetwork(state_size, action_size).to(self.device)
-        self.target_net = QNetwork(state_size, action_size).to(self.device)
+        self.online_net = self._make_network().to(self.device)
+        self.target_net = self._make_network().to(self.device)
         self.optimizer = optim.Adam(
             self.online_net.parameters(), lr=5e-5)
         self.huber_loss = nn.HuberLoss(reduction='none')
@@ -81,10 +82,19 @@ class DDQNAgent:
         # One row per learning step, so buffer writes instead of flushing
         # every row.
         self.training_log = CsvLogger(
-            os.path.join(log_dir, "training_metrics.csv"), ["step", "loss", "avg_td_error"],
-            flush_every=1000)
+            os.path.join(log_dir, "training_metrics.csv"),
+            list(self.TRAINING_LOG_COLUMNS), flush_every=1000)
 
         self._update_target_network(hard_copy=True)
+
+    # Construction hooks: a subclass (ai/lexicographic_agent.py) swaps the
+    # network and the buffer but keeps every learner hyperparameter above.
+    def _make_memory(self):
+        return PrioritizedReplayBuffer(
+            self.MEMORY_CAPACITY, self.state_size, alpha=self.priority_alpha)
+
+    def _make_network(self):
+        return QNetwork(self.state_size, self.action_size)
 
     def _update_target_network(self, hard_copy=True, tau=None):
         if hard_copy:
@@ -134,7 +144,11 @@ class DDQNAgent:
         state_t = torch.as_tensor(
             state, dtype=torch.float32, device=self.device).unsqueeze(0)
         with torch.no_grad():
-            q_values = self.online_net(state_t)
+            return self._greedy_action(state_t)
+
+    def _greedy_action(self, state_t):
+        """The online net's best action for a batch of one state."""
+        q_values = self.online_net(state_t)
         return int(torch.argmax(q_values[0]).item())
 
     def learn(self):
