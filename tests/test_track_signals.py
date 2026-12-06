@@ -86,17 +86,17 @@ class TrackProgressTest(unittest.TestCase):
     def test_progress_along_a_straight_corridor_equals_distance_travelled(self):
         # The top side of a long loop is a straight corridor at y = 0.
         tracker = ProgressTracker(Centreline(rectangle_loop(2000, 400)))
-        tracker.reset(60.0, 10.0)
+        tracker.reset(600.0, 10.0)
         start = tracker.progress
 
-        x = 60.0
+        x = 600.0
         for step in (0.0, 3.0, 15.0, 7.5, 15.0, 15.0, 1.0, 12.0, 15.0):
             x += step
             # Weaving across the lane does not change progress.
             _, delta = tracker.update(x, 20.0 * math.sin(x))
             self.assertAlmostEqual(delta, step)
-        self.assertAlmostEqual(tracker.progress - start, x - 60.0)
-        self.assertAlmostEqual(start, 10.0)  # 10 px past checkpoint 0
+        self.assertAlmostEqual(tracker.progress - start, x - 600.0)
+        self.assertAlmostEqual(start, 550.0)  # 550 px past checkpoint 0
 
     def test_driving_backwards_lowers_progress(self):
         tracker = ProgressTracker(Centreline(rectangle_loop(2000, 400)))
@@ -181,17 +181,78 @@ class LaneOffsetTest(unittest.TestCase):
                     centreline.project(*left).lane_offset, -1.0)
 
     def test_half_width_is_interpolated_between_checkpoints(self):
-        # A straight segment widening from half-width 20 to 40, closed by
-        # two far-away checkpoints.
-        checkpoints = [Checkpoint(0, -20, 0, 20), Checkpoint(100, -40, 100, 40),
-                       Checkpoint(400, 230, 400, 270),
-                       Checkpoint(-300, 230, -300, 270)]
+        # On the straight top side, the corridor widens from half-width 20
+        # at x = 550 to 40 at x = 650.
+        checkpoints = rectangle_loop(2000, 400)
+        checkpoints[5] = Checkpoint(550, -20, 550, 20)
+        checkpoints[6] = Checkpoint(650, -40, 650, 40)
         centreline = Centreline(checkpoints)
 
-        self.assertAlmostEqual(centreline.project(25, -25).lane_offset, -1.0)
-        self.assertAlmostEqual(centreline.project(50, 30).lane_offset, 1.0)
-        self.assertAlmostEqual(centreline.project(75, -35).lane_offset, -1.0)
-        self.assertAlmostEqual(centreline.project(50, 15).lane_offset, 0.5)
+        self.assertAlmostEqual(centreline.project(550, 20).lane_offset, 1.0)
+        self.assertAlmostEqual(centreline.project(600, 30).lane_offset, 1.0)
+        self.assertAlmostEqual(centreline.project(575, -25).lane_offset, -1.0)
+        self.assertAlmostEqual(centreline.project(625, 17.5).lane_offset, 0.5)
+
+
+class CornerTest(unittest.TestCase):
+    """Signals stay continuous through a bend, off the centreline too."""
+
+    def test_progress_and_offset_are_continuous_across_a_corner(self):
+        # The top-right corner of a square loop: the centreline turns 45° at
+        # (750, 0) onto a diagonal and 45° again at (800, 50).
+        centreline = Centreline(rectangle_loop(800, 800))
+        for offset in (-25.0, -10.0, 0.0, 10.0, 25.0):
+            with self.subTest(offset=offset):
+                tracker = ProgressTracker(centreline)
+                # A path parallel to the centreline, `offset` px to its right.
+                path = self.parallel_path(centreline, offset)
+                tracker.reset(*path[0])
+                deltas, offsets = [], []
+                for point in path[1:]:
+                    projection, delta = tracker.update(*point)
+                    deltas.append(delta)
+                    offsets.append(projection.lane_offset)
+                # No step reads as more than its own length of progress, and
+                # the lane offset never jumps.
+                step = math.dist(path[0], path[1])
+                self.assertLess(max(deltas), 1.5 * step)
+                self.assertGreater(min(deltas), 0.5 * step)
+                self.assertLess(max(abs(b - a) for a, b in zip(offsets, offsets[1:])),
+                                0.05)
+                self.assertAlmostEqual(offsets[0], offset / HALF)
+                self.assertAlmostEqual(offsets[-1], offset / HALF)
+
+    @staticmethod
+    def parallel_path(centreline, offset, step=3.0):
+        """Points every `step` px of centreline from (650, 0) to (800, 150),
+        each pushed `offset` px to the right along the centreline's local
+        normal. A closest-point projection reads the inside path as jumping
+        ≈2·offset·tan(22.5°) at each vertex."""
+        points = []
+        start = centreline.project(650, 0).arc
+        distance = 0.0
+        while distance <= 300.0:
+            projection = centreline.project(*_point_at(centreline,
+                                                       start + distance))
+            x, y = _point_at(centreline, start + distance)
+            normal = projection.tangent + math.pi / 2
+            points.append((x + offset * math.cos(normal),
+                           y + offset * math.sin(normal)))
+            distance += step
+        return points
+
+
+def _point_at(centreline, arc):
+    arc %= centreline.length
+    n = len(centreline.points)
+    for i in range(n):
+        length = centreline.segment_lengths[i]
+        if arc <= length:
+            (x0, y0), (x1, y1) = centreline.points[i], centreline.points[(i + 1) % n]
+            f = arc / length
+            return x0 + f * (x1 - x0), y0 + f * (y1 - y0)
+        arc -= length
+    return centreline.points[0]
 
 
 class HeadingErrorTest(unittest.TestCase):

@@ -133,6 +133,36 @@ class MinimumCheckpointsTest(unittest.TestCase):
                 self.assertIn("at least 3", problems[0])
 
 
+class CentrelineSegmentLengthTest(unittest.TestCase):
+    """Consecutive checkpoint midpoints closer than max_vel are refused, so
+    a step never skips past the track signals' projection window."""
+
+    @classmethod
+    def setUpClass(cls):
+        pygame.init()
+        cls.surface = pygame.display.set_mode((1000, 600))
+
+    @classmethod
+    def tearDownClass(cls):
+        pygame.quit()
+
+    def test_midpoints_closer_than_max_vel_are_a_problem(self):
+        track = Track(self.surface, "template5")
+        car = Car(*track.starting_position, track, track.starting_rotation)
+        self.assertEqual(spawn_problems(car, track), [])
+
+        cp = track.checkpoints[3]
+        shifted = Checkpoint(cp.x1 + 5, cp.y1, cp.x2 + 5, cp.y2)
+
+        class FakeTrack:
+            walls = track.walls
+            checkpoints = [*track.checkpoints[:4], shifted, *track.checkpoints[4:]]
+
+        problems = spawn_problems(car, FakeTrack())
+        self.assertTrue(any("checkpoints 3 and 4 have midpoints" in p
+                            for p in problems), problems)
+
+
 class TrackTemplateCrossingTest(unittest.TestCase):
     """Real cars on every track template."""
 
