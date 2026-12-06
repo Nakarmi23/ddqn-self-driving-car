@@ -3,11 +3,15 @@ import os
 import random
 from unittest import mock
 
-import numpy as np
-import torch
+from tests import require_training_stack
 
-from game import Game
-from tests.test_game_evaluate import HeadlessGameTestCase
+require_training_stack()
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+from game import Game  # noqa: E402
+from tests.test_game_evaluate import HeadlessGameTestCase  # noqa: E402
 
 LOGS = ("training_metrics.csv", "episode_rewards.csv", "eval_metrics.csv",
         "q_value_metrics.csv")

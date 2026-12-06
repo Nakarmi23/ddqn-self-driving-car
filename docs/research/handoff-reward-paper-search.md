@@ -12,7 +12,7 @@ The repo is read-only for you except for the one output file named in Step 5. Do
 - Episodes end on crash or 1000 steps without a checkpoint (both `done=True`, penalised), or truncate at 3000 steps.
 - DDQN, γ = 0.99, Huber loss, gradient-norm clip 1.0, prioritized replay, soft target update τ = 0.01, one hidden layer of 256.
 - No traffic, so headway, lane invasion and traffic rules do not exist. TTC is only computable against walls, from forward rays.
-- Details live in `game/__init__.py`, `game/game_car.py`, `ai/ddqn_agent.py`, and `docs/adr/0001-progress-led-reward.md`. Read them only if a paper's applicability hinges on a detail not listed here.
+- Details live in `game/game_loop.py`, `game/game_car.py`, `ai/ddqn_agent.py`, and `docs/adr/0001-progress-led-reward.md`. Read them only if a paper's applicability hinges on a detail not listed here.
 
 ## The design lineup (the thing every paper must map onto)
 

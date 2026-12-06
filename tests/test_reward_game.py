@@ -4,10 +4,14 @@ import json
 import os
 from unittest import mock
 
-from game import Game
-from game import reward
-from game.reward.d1 import D1
-from tests.test_run_isolation import SeededGameTestCase
+from tests import require_training_stack
+
+require_training_stack()
+
+from game import Game  # noqa: E402
+from game import reward  # noqa: E402
+from game.reward.d1 import D1  # noqa: E402
+from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 ALT_CONFIG = {**D1.CONFIGS["default"], "CHECKPOINT_BONUS": 25}
 
