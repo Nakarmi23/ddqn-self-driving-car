@@ -28,7 +28,10 @@ class FixedQ(nn.Module):
 
     def __init__(self, q_safe, q_prog):
         super().__init__()
-        self.q = torch.tensor([q_safe, q_prog], dtype=torch.float32)
+        # A buffer, so .to(device) moves it with the agent's device (MPS,
+        # CUDA) like a real network.
+        self.register_buffer(
+            "q", torch.tensor([q_safe, q_prog], dtype=torch.float32))
         # A parameter with no effect on the output, so a learning step
         # still has something to back-propagate into.
         self.unused = nn.Parameter(torch.zeros(()))
@@ -187,7 +190,8 @@ class LearningTest(AgentTestCase):
     def test_priorities_are_the_summed_absolute_td_errors(self):
         agent = self.agent()
         self.fill(agent, agent.batch_size)
-        online = FixedQ([0.0, -0.5, -0.1, -0.3, -1.0], [1, 2, 3, 4, 5])
+        online = FixedQ([0.0, -0.5, -0.1, -0.3, -1.0],
+                        [1, 2, 3, 4, 5]).to(agent.device)
         agent.online_net = online
         agent.target_net = online
         agent.optimizer = torch.optim.Adam(online.parameters())
