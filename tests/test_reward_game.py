@@ -11,6 +11,8 @@ require_training_stack()
 from game import Game  # noqa: E402
 from game import reward  # noqa: E402
 from game.reward.d1 import D1  # noqa: E402
+from game.reward.d2 import D2  # noqa: E402
+from game.track_signals import ProgressTracker, heading_error  # noqa: E402
 from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 ALT_CONFIG = {**D1.CONFIGS["default"], "CHECKPOINT_BONUS": 25}
@@ -180,6 +182,123 @@ class GameComputesNoRewardTest(SeededGameTestCase):
         self.assertTrue(stored)
         self.assertEqual(stored, [0.25] * len(stored))
         self.assertGreaterEqual(len(returned), len(stored))
+
+
+class D2GameTest(SeededGameTestCase):
+    """D2 end to end through a real headless Game (issue #30)."""
+
+    manifest = RewardDesignGameTest.manifest
+    episode_rows = RewardDesignGameTest.episode_rows
+
+    def test_d2_trains_headless_and_logs_its_components(self):
+        game = self.make_run("run", seed=3, REWARD_DESIGN="d2")
+        game.STALL_LIMIT = 15  # make stalls happen next to crashes
+        with mock.patch("builtins.print"):
+            game.run()
+
+        self.assertIsInstance(game.reward_design, D2)
+        manifest = self.manifest("run")
+        self.assertEqual(manifest["status"], "finished")
+        self.assertEqual(manifest["reward_design"], "D2")
+        self.assertEqual(manifest["reward_constants"], D2.CONFIGS["default"])
+        rows = self.episode_rows("run")
+        self.assertTrue(rows)
+        self.assertEqual(list(rows[0])[-2:],
+                         ["reward_progress", "reward_terminal"])
+        base = D2.CONFIGS["default"]["CRASH_BASE"]
+        severity = D2.CONFIGS["default"]["CRASH_SEVERITY"]
+        for row in rows:
+            components = (float(row["reward_progress"])
+                          + float(row["reward_terminal"]))
+            self.assertAlmostEqual(components, float(row["reward"]),
+                                   delta=0.011)
+            terminal = float(row["reward_terminal"])
+            if row["termination"] == "stall":
+                self.assertEqual(terminal, -base)
+            elif row["termination"] == "crash":
+                self.assertLessEqual(terminal, -base)
+                self.assertGreaterEqual(terminal, -(base + severity))
+            else:
+                self.assertEqual(terminal, 0.0)
+        self.assertIn("stall", {row["termination"] for row in rows})
+
+    def test_resuming_d2_with_either_spelling_is_the_same_run(self):
+        game = self.make_run("run", seed=1, REWARD_DESIGN="d2")
+        game.save_model()
+        game._start_manifest()
+
+        self.assertIsInstance(
+            self.make_run("run", REWARD_DESIGN="D2").reward_design, D2)
+        self.assertIsInstance(self.make_run("run").reward_design, D2)
+        with self.assertRaises(SystemExit):
+            self.make_run("run", REWARD_DESIGN="D1")
+
+
+class SharedTrackSignalsGameTest(SeededGameTestCase):
+    """Game computes the track signals once, outside every design."""
+
+    def recorded_snapshots(self, design_id):
+        game = self.make_run("run", seed=5, REWARD_DESIGN=design_id)
+        episodes = []
+        design = game.reward_design
+        step, reset = design.step, design.reset
+
+        def record_step(snapshot):
+            episodes[-1].append(snapshot)
+            return step(snapshot)
+
+        def record_reset():
+            episodes.append([])
+            reset()
+
+        design.step, design.reset = record_step, record_reset
+        episodes.append([])  # the episode Game.__init__ already reset
+        with mock.patch("builtins.print"):
+            game.run()
+        return game, [episode for episode in episodes if episode]
+
+    def test_snapshot_signals_match_an_independent_replay(self):
+        game, episodes = self.recorded_snapshots("D2")
+        centreline = game.track.centreline
+        x, y = game.track.starting_position
+
+        self.assertTrue(episodes)
+        for snapshots in episodes:
+            tracker = ProgressTracker(centreline)
+            tracker.reset(x, y)
+            self.assertEqual((snapshots[0].before.x, snapshots[0].before.y),
+                             (x, y))
+            for s in snapshots:
+                projection, delta = tracker.update(s.after.x, s.after.y)
+                self.assertEqual(s.track_progress_delta, delta)
+                self.assertEqual(s.track_progress, tracker.progress)
+                self.assertEqual(s.lane_offset, projection.lane_offset)
+                self.assertEqual(
+                    s.centreline_heading_error,
+                    heading_error(s.after.angle, projection.tangent))
+                # The car never leaves the corridor by much before crashing.
+                self.assertLess(abs(s.lane_offset), 1.5)
+
+    def test_d2_progress_is_the_shared_signal(self):
+        _, episodes = self.recorded_snapshots("D2")
+        design = D2(D2.CONFIGS["default"])
+
+        for s in (s for snapshots in episodes for s in snapshots):
+            _, components = design.step(s)
+            self.assertEqual(components["progress"],
+                             s.track_progress_delta / s.max_vel)
+
+    def test_spawn_starts_just_behind_the_start_line_on_every_track(self):
+        from game.game_track import Track
+        for name in ("template1", "template2", "template3", "template4",
+                     "template5"):
+            with self.subTest(track=name):
+                track = Track(None, name)
+                tracker = ProgressTracker(track.centreline)
+                tracker.reset(*track.starting_position)
+                self.assertLess(tracker.progress, 0.0)
+                self.assertGreater(tracker.progress, -track.centreline.length / 4)
+                self.assertLess(abs(tracker.projection.lane_offset), 1.0)
 
 
 if __name__ == "__main__":
