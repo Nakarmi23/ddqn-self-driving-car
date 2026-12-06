@@ -122,6 +122,19 @@ def spawn_problems(car, track):
                 f"{(i + 1) % len(checkpoints)} are not on opposite sides of "
                 f"checkpoint {i}: its forward direction is ambiguous")
 
+    # The shared track signals (game/track_signals.py) search only the
+    # centreline segments next to the last projection, which holds while no
+    # segment (between consecutive checkpoint midpoints) is shorter than the
+    # car's top speed per step.
+    for i, cp in enumerate(checkpoints):
+        nxt = checkpoints[(i + 1) % len(checkpoints)].center
+        gap = math.hypot(nxt.x - cp.center.x, nxt.y - cp.center.y)
+        if gap < car.max_vel:
+            problems.append(
+                f"checkpoints {i} and {(i + 1) % len(checkpoints)} have "
+                f"midpoints {gap:.1f} px apart, less than max_vel "
+                f"({car.max_vel} px/step)")
+
     if any(hitbox_distance(car, w.x1, w.y1, w.x2, w.y2) == 0
            for w in track.walls):
         problems.append("hitbox touches a wall")

@@ -7,19 +7,39 @@ so no two designs see different versions of the same signal.
 - Track progress: the car's projected arc length along the centreline,
   counted cumulatively across laps (`ProgressTracker`), so it never jumps
   when a lap wraps. Moving backwards lowers it.
-- Lane offset: signed perpendicular distance from the centreline ÷ the
-  local half-width, which is half the checkpoint-line length interpolated
-  between the segment's two checkpoints. 0 at the centre, about ±1 at a
-  wall (exactly ±1 where a checkpoint's ends touch the walls). Positive is
-  to the right of the direction of travel as drawn on screen (y down).
+- Lane offset: signed distance from the centreline ÷ the local
+  half-width, which is half the checkpoint-line length interpolated between
+  the segment's two checkpoints. 0 at the centre, about ±1 at a wall
+  (exactly ±1 where a checkpoint's ends touch the walls). Positive is to
+  the right of the direction of travel as drawn on screen (y down).
 - Heading error: signed angle, wrapped to [-pi, pi), from the car's heading
   to the centreline tangent at its projection; 0 when driving along it.
 
-Projection is the closest point on the polyline. After the first one it
-only searches the segments next to the last projection (`WINDOW` either
-side): the car moves at most max_vel (15 px) a step and every template's
-segments are at least 35 px long, so a step never leaves the window, and a
-nearby stretch of another part of the track can never capture it.
+Projection. A plain closest-point projection onto a polyline jumps at
+every bend: on the inside of a corner the foot point leaps across the
+vertex as the car crosses the angle bisector, and on the outside it sticks
+to the vertex for several steps. That would pay D2 a burst of progress for
+cutting a corner (a 15 px step near the inside wall of a template5 bend
+reads as ≈35 px) and nothing on the outside. So each vertex gets a normal,
+the bisector of its two segments' normals, and along a segment the normal
+is interpolated linearly between its two vertices'. A point projects to the
+foot f(t) on the segment whose interpolated normal n(t) passes through it,
+which makes t, and so arc length, lane offset and tangent, continuous
+across vertices. On a straight run it is the ordinary perpendicular
+projection; near a vertex, lane offset is measured along n(t) rather than
+strictly perpendicular to one segment.
+
+Where adjacent normals cross within the corridor (on the inside of a bend
+much tighter than the track is wide) a point can be reached by no normal;
+it then falls back to the closest point. On templates 2–5 adjacent normals
+cross at least 2.2 half-widths from the centreline, outside the corridor;
+template1's coarse checkpoints cross at 0.55 in one bend.
+
+After the first projection only the segments next to the last one are
+searched (`WINDOW` either side): the car moves at most max_vel (15 px) a
+step, and `game_spawn.spawn_problems` refuses a track with a centreline
+segment shorter than that, so a step never leaves the window, and a nearby
+stretch of another part of the track can never capture it.
 """
 import dataclasses
 import math
@@ -33,7 +53,17 @@ class Projection:
     segment: int  # index i of the segment from checkpoint i to i + 1
     arc: float  # arc length of the foot point, in [0, length)
     lane_offset: float  # signed, ÷ local half-width
-    tangent: float  # direction of the segment, radians (screen atan2)
+    tangent: float  # centreline direction at the foot, radians (screen atan2)
+
+
+def _cross(ax, ay, bx, by):
+    return ax * by - ay * bx
+
+
+def _right_normal(dx, dy):
+    """Unit normal pointing right of direction (dx, dy) on screen (y down)."""
+    length = math.hypot(dx, dy)
+    return -dy / length, dx / length
 
 
 class Centreline:
@@ -61,42 +91,87 @@ class Centreline:
             self._segments.append((x0, y0, dx, dy, length, arc))
             arc += length
         self.length = arc
+        self.segment_lengths = [segment[4] for segment in self._segments]
+        # Vertex normals: the bisector of the two adjacent segments' right
+        # normals (that of the outgoing one where the line doubles back).
+        self._normals = []
+        for i in range(n):
+            ax, ay = _right_normal(*self._segments[i - 1][2:4])
+            bx, by = _right_normal(*self._segments[i][2:4])
+            if math.hypot(ax + bx, ay + by) < 1e-9:
+                self._normals.append((bx, by))
+            else:
+                self._normals.append(_right_normal(by + ay, -(bx + ax)))
 
     def __len__(self):
         return len(self._segments)
 
     def project(self, x, y, near=None):
-        """Closest point on the centreline to (x, y), as a Projection.
+        """Where (x, y) projects onto the centreline, as a Projection.
 
         With `near` (a segment index) only the segments within WINDOW of it
         are searched; otherwise all of them.
         """
         n = len(self._segments)
         if near is None or n <= 2 * WINDOW + 1:
-            candidates = range(n)
+            candidates = list(range(n))
         else:
-            candidates = ((near + k) % n for k in range(-WINDOW, WINDOW + 1))
+            candidates = [(near + k) % n for k in range(-WINDOW, WINDOW + 1)]
         best = None
         for i in candidates:
-            x0, y0, dx, dy, length, _ = self._segments[i]
-            t = ((x - x0) * dx + (y - y0) * dy) / (length * length)
-            t = max(0.0, min(1.0, t))
-            distance_sq = (x - x0 - t * dx) ** 2 + (y - y0 - t * dy) ** 2
-            if best is None or distance_sq < best[0]:
-                best = (distance_sq, i, t)
-        _, i, t = best
+            for t in self._normal_feet(i, x, y):
+                found = self._at(i, t, x, y)
+                if best is None or found[0] < best[0]:
+                    best = found
+        if best is None:  # no normal reaches it: the closest point instead
+            for i in candidates:
+                x0, y0, dx, dy, length, _ = self._segments[i]
+                t = ((x - x0) * dx + (y - y0) * dy) / (length * length)
+                found = self._at(i, max(0.0, min(1.0, t)), x, y)
+                if best is None or found[0] < best[0]:
+                    best = found
+        return best[1]
+
+    def _normal_feet(self, i, x, y):
+        """Each t in [0, 1] where segment i's interpolated normal n(t)
+        through the foot f(t) passes through (x, y): the roots of
+        cross((x, y) - f(t), n(t)) = 0, a quadratic in t."""
+        x0, y0, dx, dy, _, _ = self._segments[i]
+        n0x, n0y = self._normals[i]
+        n1x, n1y = self._normals[(i + 1) % len(self._segments)]
+        mx, my = n1x - n0x, n1y - n0y
+        wx, wy = x - x0, y - y0
+        a = -_cross(dx, dy, mx, my)
+        b = _cross(wx, wy, mx, my) - _cross(dx, dy, n0x, n0y)
+        c = _cross(wx, wy, n0x, n0y)
+        if abs(a) < 1e-12:
+            roots = [-c / b] if abs(b) > 1e-12 else []
+        else:
+            discriminant = b * b - 4 * a * c
+            if discriminant < 0:
+                return []
+            root = math.sqrt(discriminant)
+            roots = [(-b - root) / (2 * a), (-b + root) / (2 * a)]
+        eps = 1e-9
+        return [max(0.0, min(1.0, t)) for t in roots if -eps <= t <= 1 + eps]
+
+    def _at(self, i, t, x, y):
+        """(distance², Projection) of (x, y) from foot f(t) on segment i."""
+        n = len(self._segments)
         x0, y0, dx, dy, length, arc = self._segments[i]
-        # Side from the segment's tangent: cross > 0 is to the right on
-        # screen. The distance is to the foot point, which is the vertex
-        # when (x, y) lies beyond a segment's end.
-        foot_x, foot_y = x0 + t * dx, y0 + t * dy
-        cross = dx * (y - foot_y) - dy * (x - foot_x)
-        distance = math.hypot(x - foot_x, y - foot_y)
+        n0x, n0y = self._normals[i]
+        n1x, n1y = self._normals[(i + 1) % n]
+        nx, ny = n0x + t * (n1x - n0x), n0y + t * (n1y - n0y)
+        ex, ey = x - x0 - t * dx, y - y0 - t * dy
+        distance = math.hypot(ex, ey)
+        # The normal points right of travel, so its sign is the side; the
+        # tangent is the normal turned back a quarter turn to the left.
+        signed = math.copysign(distance, ex * nx + ey * ny)
         half_width = ((1 - t) * self.half_widths[i]
                       + t * self.half_widths[(i + 1) % n])
-        offset = math.copysign(distance, cross) / half_width
-        return Projection(segment=i, arc=(arc + t * length) % self.length,
-                          lane_offset=offset, tangent=math.atan2(dy, dx))
+        return distance * distance, Projection(
+            segment=i, arc=(arc + t * length) % self.length,
+            lane_offset=signed / half_width, tangent=math.atan2(-nx, ny))
 
 
 def heading_error(angle, tangent):
