@@ -93,7 +93,7 @@ The reward is pluggable (`game/reward/`, one module per reward design). Two more
 
 | Variable | Effect |
 |---|---|
-| `REWARD_DESIGN=ID` | The reward design, case-insensitive: `D1` (default, the progress-led reward of ADR 0001) or `D2` (track progress along the centreline with a speed²-scaled crash penalty) |
+| `REWARD_DESIGN=ID` | The reward design, case-insensitive: `D1` (default, the progress-led reward of ADR 0001), `D2` (track progress along the centreline with a speed²-scaled crash penalty) or `D3` (speed along the centreline tangent minus a lane-offset penalty, with D2's crash penalty) |
 | `REWARD_CONFIG=name` | One of that design's named configs, default `default` (for D1, the constants the project has always used) |
 
 Each training episode's row in `logs/episode_rewards.csv` records its termination cause (`crash`, `stall` or `truncation`), checkpoints passed, mean speed and the sum of every reward component of the design (`reward_<component>` columns). A log written with other columns is moved to `episode_rewards.old<N>.csv` rather than appended to.

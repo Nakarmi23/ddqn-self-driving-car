@@ -5,6 +5,7 @@ from game import reward
 from game.reward import CarPose, StepSnapshot
 from game.reward.d1 import D1
 from game.reward.d2 import D2
+from game.reward.d3 import D3
 
 
 def pose(vel=0.0, angle=0.0):
@@ -197,6 +198,104 @@ class D2Test(unittest.TestCase):
         import game.reward.d2 as module
 
         for term in ("Rescaling", "px", "max_vel", "Chae", "Abouelazm"):
+            self.assertIn(term, module.__doc__)
+
+
+def d3(**config):
+    return D3({**D3.CONFIGS["default"], **config})
+
+
+class D3Test(unittest.TestCase):
+
+    def reward(self, design=None, **kwargs):
+        return (design or d3()).step(snapshot(**kwargs))[0]
+
+    def test_full_speed_along_the_tangent_on_the_centreline_is_maximal(self):
+        best = self.reward(vel=15.0)
+
+        self.assertEqual(best, D3.CONFIGS["default"]["HEADING_WEIGHT"])
+        for kwargs in ({"vel": 10.0}, {"vel": 0.0},
+                       {"vel": 15.0, "centreline_error": 0.3},
+                       {"vel": 15.0, "centreline_error": -0.3},
+                       {"vel": 15.0, "lane_offset": 0.2},
+                       {"vel": 15.0, "lane_offset": -0.2},
+                       {"vel": 12.0, "centreline_error": 0.1,
+                        "lane_offset": 0.5}):
+            with self.subTest(**kwargs):
+                self.assertLess(self.reward(**kwargs), best)
+
+    def test_tracking_term_is_speed_fraction_times_cos_heading_error(self):
+        design = d3(HEADING_WEIGHT=0.5)
+
+        _, components = design.step(snapshot(vel=7.5,
+                                              centreline_error=math.pi / 3))
+
+        self.assertAlmostEqual(components["tracking"], 0.5 * 0.5 * 0.5)
+        self.assertEqual(components["lane"], 0.0)
+
+    def test_driving_backwards_is_negative(self):
+        for kwargs in ({"vel": -5.0},  # reversing along the tangent
+                       {"vel": 10.0, "centreline_error": math.pi},  # wrong way
+                       {"vel": 10.0, "centreline_error": -2.5}):
+            with self.subTest(**kwargs):
+                self.assertLess(self.reward(**kwargs), 0.0)
+
+    def test_offset_lowers_the_reward_on_either_side(self):
+        design = d3(CROSS_TRACK_WEIGHT=0.5)
+
+        rewards = [self.reward(design, vel=15.0, lane_offset=offset)
+                   for offset in (0.0, 0.4, 0.8)]
+        left = self.reward(design, vel=15.0, lane_offset=-0.4)
+
+        self.assertGreater(rewards[0], rewards[1])
+        self.assertGreater(rewards[1], rewards[2])
+        self.assertEqual(left, rewards[1])
+        self.assertAlmostEqual(rewards[0] - rewards[2], 0.5 * 0.8)
+
+    def test_ignores_checkpoints_rays_and_track_progress(self):
+        plain = self.reward(vel=9.0, centreline_error=0.2, lane_offset=0.3)
+
+        self.assertEqual(plain, self.reward(
+            vel=9.0, centreline_error=0.2, lane_offset=0.3, distance=3.0,
+            error=2.0, passes=2, ray_hits=((1.0, 130.0),), progress=900.0,
+            progress_delta=-14.0))
+
+    def test_terminal_is_d2s_for_the_same_snapshot(self):
+        d2_design, d3_design = d2(), d3()
+        for s in (snapshot(), snapshot(vel=0.0, crashed=True),
+                  snapshot(vel=-9.0, crashed=True),
+                  snapshot(vel=15.0, crashed=True, lane_offset=1.1),
+                  snapshot(vel=4.0, stalled=True),
+                  snapshot(vel=15.0, crashed=True, stalled=True)):
+            self.assertEqual(d3_design.step(s)[1]["terminal"],
+                             d2_design.step(s)[1]["terminal"])
+
+    def test_default_terminal_constants_are_d2s(self):
+        for name in ("CRASH_BASE", "CRASH_SEVERITY"):
+            self.assertEqual(D3.CONFIGS["default"][name],
+                             D2.CONFIGS["default"][name])
+
+    def test_components_are_named_in_order_and_sum_to_the_reward(self):
+        design = d3()
+        for s in (snapshot(vel=15.0),
+                  snapshot(vel=11.0, centreline_error=0.7, lane_offset=-0.6),
+                  snapshot(vel=-3.0, lane_offset=0.9, crashed=True),
+                  snapshot(vel=2.0, centreline_error=-1.9, stalled=True)):
+            value, components = design.step(s)
+
+            self.assertEqual(tuple(components), D3.COMPONENTS)
+            self.assertEqual(tuple(components),
+                             ("tracking", "lane", "terminal"))
+            self.assertEqual(value, reward.total(components))
+            self.assertAlmostEqual(value, sum(components.values()))
+
+    def test_resolves_case_insensitively(self):
+        self.assertIs(reward.resolve("d3", None)[0], D3)
+
+    def test_rescaling_is_documented(self):
+        import game.reward.d3 as module
+
+        for term in ("Rescaling", "px", "max_vel", "Evans", "lane offset"):
             self.assertIn(term, module.__doc__)
 
 
