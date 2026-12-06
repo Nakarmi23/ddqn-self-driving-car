@@ -22,7 +22,8 @@ def read_csv(path):
 class EvalProtocolTestCase(SeededGameTestCase):
 
     def make_comparison(self, run_dir, seed=1, **env):
-        game = self.make_run(run_dir, seed, REWARD_DESIGN="D1", **env)
+        env.setdefault("REWARD_DESIGN", "D1")
+        game = self.make_run(run_dir, seed, **env)
         game.EVAL_EVERY_STEPS = ROUND_EVERY
         return game
 
@@ -91,19 +92,25 @@ class EvaluationScheduleTest(EvalProtocolTestCase):
 
     def test_mid_episode_rounds_leave_training_untouched(self):
         # Same seed, rounds at different steps: training logs must match,
-        # so pausing an episode for a round resumed it exactly.
-        self.train(self.make_comparison("often", seed=4))
-        rare = self.make_comparison("rare", seed=4)
-        rare.EVAL_EVERY_STEPS = 1000
-        self.train(rare)
+        # so pausing an episode for a round resumed it exactly. D2 reads the
+        # shared track signals, so it also checks they are restored.
+        for design in ("D1", "D2"):
+            with self.subTest(design=design):
+                often_dir, rare_dir = f"often-{design}", f"rare-{design}"
+                self.train(self.make_comparison(often_dir, seed=4,
+                                                REWARD_DESIGN=design))
+                rare = self.make_comparison(rare_dir, seed=4,
+                                            REWARD_DESIGN=design)
+                rare.EVAL_EVERY_STEPS = 1000
+                self.train(rare)
 
-        for name in ("training_metrics.csv", "episode_rewards.csv"):
-            with open(os.path.join("often", "logs", name), "rb") as f:
-                often = f.read()
-            with open(os.path.join("rare", "logs", name), "rb") as f:
-                self.assertEqual(f.read(), often, name)
-        self.assertEqual(len(self.rounds("often")), 3)
-        self.assertEqual(len(self.rounds("rare")), 1)
+                for name in ("training_metrics.csv", "episode_rewards.csv"):
+                    with open(os.path.join(often_dir, "logs", name), "rb") as f:
+                        often = f.read()
+                    with open(os.path.join(rare_dir, "logs", name), "rb") as f:
+                        self.assertEqual(f.read(), often, name)
+                self.assertEqual(len(self.rounds(often_dir)), 3)
+                self.assertEqual(len(self.rounds(rare_dir)), 1)
 
     def test_comparison_runs_do_not_stop_early(self):
         game = self.make_comparison("run")
