@@ -12,6 +12,7 @@ from game import Game  # noqa: E402
 from game import reward  # noqa: E402
 from game.reward.d1 import D1  # noqa: E402
 from game.reward.d2 import D2  # noqa: E402
+from game.reward.d3 import D3  # noqa: E402
 from game.track_signals import ProgressTracker, heading_error  # noqa: E402
 from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
@@ -232,6 +233,45 @@ class D2GameTest(SeededGameTestCase):
         self.assertIsInstance(self.make_run("run").reward_design, D2)
         with self.assertRaises(SystemExit):
             self.make_run("run", REWARD_DESIGN="D1")
+
+
+class D3GameTest(SeededGameTestCase):
+    """D3 end to end through a real headless Game (issue #31)."""
+
+    manifest = RewardDesignGameTest.manifest
+    episode_rows = RewardDesignGameTest.episode_rows
+
+    def test_d3_trains_headless_and_logs_its_components(self):
+        game = self.make_run("run", seed=3, REWARD_DESIGN="d3")
+        game.STALL_LIMIT = 15  # make stalls happen next to crashes
+        with mock.patch("builtins.print"):
+            game.run()
+
+        self.assertIsInstance(game.reward_design, D3)
+        manifest = self.manifest("run")
+        self.assertEqual(manifest["status"], "finished")
+        self.assertEqual(manifest["reward_design"], "D3")
+        self.assertEqual(manifest["reward_constants"], D3.CONFIGS["default"])
+        rows = self.episode_rows("run")
+        self.assertTrue(rows)
+        columns = ["reward_tracking", "reward_lane", "reward_terminal"]
+        self.assertEqual(list(rows[0])[-3:], columns)
+        base = D3.CONFIGS["default"]["CRASH_BASE"]
+        severity = D3.CONFIGS["default"]["CRASH_SEVERITY"]
+        for row in rows:
+            components = sum(float(row[c]) for c in columns)
+            self.assertAlmostEqual(components, float(row["reward"]),
+                                   delta=0.011 + 1e-4 * len(columns))
+            self.assertLessEqual(float(row["reward_lane"]), 0.0)
+            terminal = float(row["reward_terminal"])
+            if row["termination"] == "stall":
+                self.assertEqual(terminal, -base)
+            elif row["termination"] == "crash":
+                self.assertLessEqual(terminal, -base)
+                self.assertGreaterEqual(terminal, -(base + severity))
+            else:
+                self.assertEqual(terminal, 0.0)
+        self.assertIn("stall", {row["termination"] for row in rows})
 
 
 class SharedTrackSignalsGameTest(SeededGameTestCase):

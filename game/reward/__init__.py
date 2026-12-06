@@ -127,7 +127,8 @@ def severity_terminal(s, base, severity):
 def _designs():
     from .d1 import D1
     from .d2 import D2
-    return {design.ID: design for design in (D1, D2)}
+    from .d3 import D3
+    return {design.ID: design for design in (D1, D2, D3)}
 
 
 def design_ids() -> List[str]:
