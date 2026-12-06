@@ -579,6 +579,7 @@ class Game:
             "checkpoint_flags": [(cp.is_active, cp.is_passed)
                                  for cp in self.checkpoints],
             "reward_design": copy.deepcopy(self.reward_design),
+            "progress_tracker": copy.deepcopy(self.progress_tracker),
             "steps_since_checkpoint": self.steps_since_checkpoint,
             "consecutive_checkpoints": self.consecutive_checkpoints,
             "current_velocity": self.current_velocity,
