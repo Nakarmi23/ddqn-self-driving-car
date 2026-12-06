@@ -12,7 +12,11 @@ import os
 import sys
 from unittest import mock
 
-from tests.test_run_isolation import SeededGameTestCase
+from tests import require_training_stack
+
+require_training_stack()
+
+from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
 TRACE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "data", "d1_golden_trace.json")

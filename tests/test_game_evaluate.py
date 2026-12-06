@@ -5,10 +5,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-import torch
+from tests import require_training_stack
 
-from game import Game
-from game.game_eval import EvalResult
+require_training_stack()
+
+import torch  # noqa: E402
+
+from game import Game  # noqa: E402
+from game.game_eval import EvalResult  # noqa: E402
 
 
 class HeadlessGameTestCase(unittest.TestCase):
