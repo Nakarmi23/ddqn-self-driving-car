@@ -12,7 +12,9 @@ import random
 import subprocess
 
 import numpy as np
-import torch
+
+# torch is imported inside the seeding functions, so the manifest helpers
+# load without the training stack (the report, scripts/report.py, uses them).
 
 MANIFEST_NAME = "manifest.json"
 STATUS_RUNNING = "running"
@@ -25,6 +27,8 @@ def seed_everything(seed):
     """Seed Python `random`, numpy and torch (CPU and every CUDA device), and
     make torch pick deterministic kernels. Exploration and PER sampling draw
     from numpy's global generator, so they are covered too."""
+    import torch
+
     # cuBLAS is only deterministic with a fixed workspace; it must be set
     # before the first cuBLAS call.
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
@@ -41,6 +45,8 @@ def seed_everything(seed):
 def rng_state():
     """Every generator seed_everything seeds, so a resumed run continues the
     same random streams instead of replaying them from the seed."""
+    import torch
+
     state = {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
@@ -52,6 +58,8 @@ def rng_state():
 
 
 def set_rng_state(state):
+    import torch
+
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
     # torch.load(map_location=...) may have moved the tensors to the GPU;

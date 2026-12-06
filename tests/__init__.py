@@ -19,3 +19,14 @@ def require_training_stack():
         import torch  # noqa: F401
     except ImportError:
         raise unittest.SkipTest("needs torch (the training stack)")
+
+
+def require_report_stack():
+    """Skip the calling test module when pandas (needed only by the
+    comparison report, scripts/report.py) is missing."""
+    import unittest
+
+    try:
+        import pandas  # noqa: F401
+    except ImportError:
+        raise unittest.SkipTest("needs pandas (the comparison report)")
