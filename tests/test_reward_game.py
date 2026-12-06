@@ -1,6 +1,7 @@
 """The training loop with a reward design plugged in (issue #28)."""
 import csv
 import json
+import math
 import os
 from unittest import mock
 
@@ -15,6 +16,7 @@ from game.reward.d1 import D1  # noqa: E402
 from game.reward.d2 import D2  # noqa: E402
 from game.reward.d3 import D3  # noqa: E402
 from game.reward.d4 import D4  # noqa: E402
+from game.reward.d5 import D5  # noqa: E402
 from game.track_signals import ProgressTracker, heading_error, wall_ttc  # noqa: E402
 from tests.test_run_isolation import SeededGameTestCase  # noqa: E402
 
@@ -303,6 +305,51 @@ class D4GameTest(SeededGameTestCase):
             self.assertLessEqual(float(row["reward_lane"]), 0.0)
 
 
+class D5GameTest(SeededGameTestCase):
+    """D5 end to end through a real headless Game (issue #33)."""
+
+    manifest = RewardDesignGameTest.manifest
+    episode_rows = RewardDesignGameTest.episode_rows
+
+    def test_d5_trains_headless_and_logs_its_components(self):
+        game = self.make_run("run", seed=3, REWARD_DESIGN="d5")
+        with mock.patch("builtins.print"):
+            game.run()
+
+        self.assertIsInstance(game.reward_design, D5)
+        manifest = self.manifest("run")
+        self.assertEqual(manifest["status"], "finished")
+        self.assertEqual(manifest["reward_design"], "D5")
+        self.assertEqual(manifest["reward_constants"], D5.CONFIGS["default"])
+        rows = self.episode_rows("run")
+        self.assertTrue(rows)
+        names = ["reward_" + name for name in D5.COMPONENTS]
+        self.assertEqual(list(rows[0])[-4:], names)
+        epsilon = D5.CONFIGS["default"]["GATE_EPSILON"]
+        for row in rows:
+            # The gates are factors: logged as per-step means, not added.
+            self.assertAlmostEqual(
+                float(row["reward_progress"]) + float(row["reward_terminal"]),
+                float(row["reward"]), delta=0.011)
+            for gate in ("reward_safety_gate", "reward_lane_gate"):
+                self.assertGreaterEqual(float(row[gate]), epsilon)
+                self.assertLessEqual(float(row[gate]), 1.0)
+
+    def test_resumes_with_its_boolean_lane_gate(self):
+        # LANE_GATE is a bool: it must survive the manifest's JSON and
+        # REWARD_CONSTANTS, as the runner's sweep sets it there.
+        env = {"REWARD_DESIGN": "D5", "REWARD_CONSTANTS": '{"LANE_GATE": false}'}
+        game = self.make_run("run", seed=3, **env)
+        with mock.patch("builtins.print"):
+            game.run()
+        self.assertIs(game.reward_design.config["LANE_GATE"], False)
+
+        resumed = self.make_run("run", seed=3, REWARD_DESIGN="D5")
+        self.assertIs(resumed.reward_design.config["LANE_GATE"], False)
+        self.assertEqual(self.manifest("run")["reward_overrides"],
+                         {"LANE_GATE": False})
+
+
 class SharedTrackSignalsGameTest(SeededGameTestCase):
     """Game computes the track signals once, outside every design."""
 
@@ -386,6 +433,29 @@ class SharedTrackSignalsGameTest(SeededGameTestCase):
                 self.assertEqual(components["ttc"], 0.0)
             else:
                 self.assertLess(components["ttc"], 0.0)
+
+    def test_d4_and_d5_read_identical_signals(self):
+        # One recorded snapshot feeds both designs: D5's gates are D4's
+        # penalty ratios, so the same TTC and offset reach both.
+        _, episodes = self.recorded_snapshots("D5")
+        ttc_max = 1000.0
+        four = D4({**D4.CONFIGS["default"], "TTC_MAX": ttc_max,
+                   "W_TTC": 1.0, "W_LANE": 1.0})
+        five = D5({**D5.CONFIGS["default"], "TTC_MAX": ttc_max,
+                   "GATE_EPSILON": 0.0})
+        snapshots = [s for snapshots in episodes for s in snapshots]
+
+        self.assertTrue(any(s.wall_ttc is not None and s.wall_ttc < ttc_max
+                            for s in snapshots))
+        for s in snapshots:
+            _, d4_components = four.step(s)
+            _, d5_components = five.step(s)
+            if s.wall_ttc is None or s.wall_ttc * 10 >= ttc_max:
+                self.assertAlmostEqual(math.exp(d4_components["ttc"]),
+                                       d5_components["safety_gate"])
+            if abs(s.lane_offset) <= 1.0:
+                self.assertAlmostEqual(1.0 + d4_components["lane"],
+                                       d5_components["lane_gate"])
 
     def test_spawn_starts_just_behind_the_start_line_on_every_track(self):
         from game.game_track import Track
