@@ -7,6 +7,7 @@ from game.reward.d1 import D1
 from game.reward.d2 import D2
 from game.reward.d3 import D3
 from game.reward.d4 import D4
+from game.reward.d5 import D5
 
 
 def pose(vel=0.0, angle=0.0):
@@ -376,6 +377,135 @@ class D4Test(unittest.TestCase):
 
         self.assertIs(reward.resolve("d4", None)[0], D4)
         for term in ("Rescaling", "steps", "Abouelazm", "TTC_MAX"):
+            self.assertIn(term, module.__doc__)
+
+
+def d5(**config):
+    return D5({**D5.CONFIGS["default"], **config})
+
+
+class D5Test(unittest.TestCase):
+    """D5, the multiplicative safety gate (issue #33)."""
+
+    def test_backward_progress_is_never_gated(self):
+        for config in ({"LANE_GATE": True, "GATE_EPSILON": 0.05},
+                       {"LANE_GATE": False, "GATE_EPSILON": 0.2}):
+            design = d5(**config)
+            for ttc, offset in ((None, 0.0), (0.0, 0.0), (1.0, 0.95),
+                                (100.0, -1.3)):
+                with self.subTest(config=config, ttc=ttc, offset=offset):
+                    _, components = design.step(snapshot(
+                        progress_delta=-6.0, ttc=ttc, lane_offset=offset))
+                    self.assertEqual(components["progress"], -6.0 / 15)
+
+    def test_with_both_gates_at_1_forward_reward_is_d2s(self):
+        base = D2(D2.CONFIGS["default"])
+        for lane_gate in (True, False):
+            design = d5(LANE_GATE=lane_gate)
+            for s in (snapshot(progress_delta=9.0),
+                      snapshot(progress_delta=15.0, ttc=8.0),
+                      snapshot(progress_delta=4.0, ttc=50.0),
+                      snapshot(progress_delta=3.0, vel=12.0, crashed=True),
+                      snapshot(progress_delta=0.5, stalled=True)):
+                with self.subTest(lane_gate=lane_gate, s=s):
+                    value, components = design.step(s)
+                    self.assertEqual(components["safety_gate"], 1.0)
+                    self.assertEqual(components["lane_gate"], 1.0)
+                    self.assertEqual(value, base.step(s)[0])
+
+    def test_forward_progress_is_scaled_by_both_gates(self):
+        design = d5(TTC_MAX=8.0, GATE_EPSILON=0.05)
+
+        _, components = design.step(snapshot(
+            progress_delta=12.0, ttc=4.0, lane_offset=-0.25))
+
+        self.assertEqual(components["safety_gate"], 0.5)
+        self.assertEqual(components["lane_gate"], 0.75)
+        self.assertAlmostEqual(components["progress"], 12.0 / 15 * 0.5 * 0.75)
+
+    def test_gates_never_drop_below_epsilon(self):
+        for epsilon in (0.05, 0.2):
+            design = d5(GATE_EPSILON=epsilon, TTC_MAX=3.0)
+            for ttc in (None, 0.0, 0.01, 0.1, 0.5, 2.9, 3.0, 9.0):
+                for offset in (0.0, 0.5, -0.9, 1.0, -1.0, 1.7, -40.0):
+                    _, components = design.step(snapshot(
+                        progress_delta=10.0, ttc=ttc, lane_offset=offset))
+                    for gate in ("safety_gate", "lane_gate"):
+                        self.assertGreaterEqual(components[gate], epsilon)
+                        self.assertLessEqual(components[gate], 1.0)
+            _, floor = design.step(snapshot(
+                progress_delta=15.0, ttc=0.0, lane_offset=2.0))
+            self.assertEqual(floor["safety_gate"], epsilon)
+            self.assertEqual(floor["lane_gate"], epsilon)
+            self.assertAlmostEqual(floor["progress"], epsilon * epsilon)
+
+    def test_undefined_ttc_opens_the_safety_gate(self):
+        _, components = d5().step(snapshot(progress_delta=5.0, ttc=None))
+
+        self.assertEqual(components["safety_gate"], 1.0)
+
+    def test_lane_gate_off_is_1_whatever_the_offset(self):
+        design = d5(LANE_GATE=False)
+        for offset in (0.0, 0.6, -1.0, 3.0):
+            _, components = design.step(snapshot(
+                progress_delta=6.0, lane_offset=offset))
+            self.assertEqual(components["lane_gate"], 1.0)
+            self.assertEqual(components["progress"], 6.0 / 15)
+
+    def test_reads_the_same_ttc_and_offset_as_d4(self):
+        # One snapshot: D4's penalties and D5's gates are functions of the
+        # same two values, with the same TTC_MAX key.
+        d4_design = d4(TTC_MAX=8.0, W_TTC=1.0, W_LANE=1.0)
+        d5_design = d5(TTC_MAX=8.0, GATE_EPSILON=0.0001)
+        for ttc, offset in ((2.0, 0.3), (6.0, -0.7), (None, 0.1)):
+            s = snapshot(progress_delta=10.0, ttc=ttc, lane_offset=offset)
+            _, four = d4_design.step(s)
+            _, five = d5_design.step(s)
+            with self.subTest(ttc=ttc, offset=offset):
+                self.assertAlmostEqual(math.exp(four["ttc"]),
+                                       five["safety_gate"])
+                self.assertAlmostEqual(1.0 + four["lane"], five["lane_gate"])
+
+    def test_terminal_is_d2s(self):
+        base = D2(D2.CONFIGS["default"])
+        for s in (snapshot(vel=15.0, crashed=True, ttc=0.1),
+                  snapshot(vel=5.0, crashed=True), snapshot(stalled=True),
+                  snapshot()):
+            self.assertEqual(d5().step(s)[1]["terminal"],
+                             base.step(s)[1]["terminal"])
+
+    def test_default_shared_constants_are_d2s_and_d4s(self):
+        config = D5.CONFIGS["default"]
+        for key in ("CRASH_BASE", "CRASH_SEVERITY"):
+            self.assertEqual(config[key], D2.CONFIGS["default"][key])
+        self.assertEqual(config["TTC_MAX"], D4.CONFIGS["default"]["TTC_MAX"])
+
+    def test_gates_are_reported_but_not_added(self):
+        design = d5()
+        for s in (snapshot(progress_delta=7.3, ttc=2.0, lane_offset=0.4),
+                  snapshot(progress_delta=-2.1, vel=11.0, crashed=True,
+                           ttc=0.3, lane_offset=-1.1),
+                  snapshot(progress_delta=0.4, stalled=True)):
+            value, components = design.step(s)
+
+            self.assertEqual(tuple(components), D5.COMPONENTS)
+            self.assertEqual(set(D5.FACTORS), {"safety_gate", "lane_gate"})
+            self.assertEqual(value, reward.total(components, D5.FACTORS))
+            self.assertEqual(value,
+                             components["progress"] + components["terminal"])
+
+    def test_invalid_constants_are_refused(self):
+        for config in ({"LANE_GATE": "false"}, {"LANE_GATE": 0},
+                       {"TTC_MAX": 0}, {"TTC_MAX": -3.0},
+                       {"GATE_EPSILON": -0.1}, {"GATE_EPSILON": 1.5}):
+            with self.subTest(config=config), self.assertRaises(ValueError):
+                d5(**config)
+
+    def test_resolves_by_id_and_rescaling_is_documented(self):
+        import game.reward.d5 as module
+
+        self.assertIs(reward.resolve("d5", None)[0], D5)
+        for term in ("Rescaling", "steps", "CaRL", "Mysore", "TTC_MAX"):
             self.assertIn(term, module.__doc__)
 
 

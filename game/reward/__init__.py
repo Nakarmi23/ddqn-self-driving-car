@@ -69,16 +69,18 @@ class StepSnapshot:
         return self.crashed or self.stalled
 
 
-def total(components):
-    """Sum of the components in their order, added one at a time.
+def total(components, factors=()):
+    """Sum of the components in their order, added one at a time, leaving
+    out the names in `factors` (a design's FACTORS).
 
     The order is part of a design's definition: float addition isn't
     associative, so this is what makes "components sum to the reward" hold
     exactly and keeps D1 bit-identical to the pre-refactor reward.
     """
     reward = 0.0
-    for value in components.values():
-        reward += value
+    for name, value in components.items():
+        if name not in factors:
+            reward += value
     return reward
 
 
@@ -89,9 +91,15 @@ class RewardDesign:
     CONFIGS (named configs: plain mappings of constants, one of them
     "default"), and implement `components`. A design may keep per-episode
     state; `reset` is called before every episode.
+
+    FACTORS names the components that are multiplicative factors already
+    applied inside another component (D5's gates), reported for logging but
+    not added to the reward; the episode log records their per-step mean
+    rather than their sum. Every other component is added.
     """
     ID: str = ""
     COMPONENTS: Tuple[str, ...] = ()
+    FACTORS: Tuple[str, ...] = ()
     CONFIGS: Mapping[str, Mapping[str, float]] = {}
 
     def __init__(self, config: Mapping[str, float]):
@@ -112,9 +120,10 @@ class RewardDesign:
         raise NotImplementedError
 
     def step(self, snapshot: StepSnapshot):
-        """(reward, components) for one step; reward == total(components)."""
+        """(reward, components) for one step;
+        reward == total(components, FACTORS)."""
         components = self.components(snapshot)
-        return total(components), components
+        return total(components, self.FACTORS), components
 
 
 def severity_terminal(s, base, severity):
@@ -133,7 +142,8 @@ def _designs():
     from .d2 import D2
     from .d3 import D3
     from .d4 import D4
-    return {design.ID: design for design in (D1, D2, D3, D4)}
+    from .d5 import D5
+    return {design.ID: design for design in (D1, D2, D3, D4, D5)}
 
 
 def design_ids() -> List[str]:
