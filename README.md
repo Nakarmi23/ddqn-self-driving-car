@@ -95,6 +95,8 @@ The reward is pluggable (`game/reward/`, one module per reward design). Two more
 |---|---|
 | `REWARD_DESIGN=ID` | The reward design, case-insensitive: `D1` (default, the progress-led reward of ADR 0001), `D2` (track progress along the centreline with a speed²-scaled crash penalty) or `D3` (speed along the centreline tangent minus a lane-offset penalty, with D2's crash penalty) |
 | `REWARD_CONFIG=name` | One of that design's named configs, default `default` (for D1, the constants the project has always used) |
+| `REWARD_CONSTANTS='{"CHECKPOINT_BONUS": 50}'` | A JSON object of constants that override the named config's (how the runner launches sweep configs) |
+| `TRAIN_STEPS=N` | The training budget in learning steps, default 1,000,000 |
 
 Each training episode's row in `logs/episode_rewards.csv` records its termination cause (`crash`, `stall` or `truncation`), checkpoints passed, mean speed and the sum of every reward component of the design (`reward_<component>` columns). A log written with other columns is moved to `episode_rewards.old<N>.csv` rather than appended to.
 
@@ -106,7 +108,21 @@ Setting `REWARD_DESIGN` (any design, `D1` included) makes the run a **comparison
 
 Without `REWARD_DESIGN`, evaluation and early stop work as before. The best round is chosen the same way in both.
 
-The manifest records the seed, budget, track, reward design, config name and its constants, evaluation protocol version (null for an ordinary run), and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED`, `TRACK_TEMPLATE`, `REWARD_DESIGN` and `REWARD_CONFIG` then default to the manifest's, and a different value (or config constants changed in code since) is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
+The manifest records the seed, budget, track, reward design, config name and its constants, evaluation protocol version (null for an ordinary run), and git commit, with `status` `running` until the budget is spent (or the early stop is met), when it becomes `finished`. Running again with the same `RUN_DIR` resumes the run; `SEED`, `TRACK_TEMPLATE`, `REWARD_DESIGN`, `REWARD_CONFIG` and `REWARD_CONSTANTS` then default to the manifest's, and a different value (or config constants changed in code since, or a budget other than the run's: give `TRAIN_STEPS` again) is refused. Without `RUN_DIR`, the top-level `logs/` and `models/` are used as before.
+
+#### Comparison runner
+
+`scripts/runner.py` works through the reward-design comparison (spec #26, ADR 0002), launching headless runs as subprocesses:
+
+```bash
+python -m scripts.runner sweep --parallel 4   # tuning sweep: each design's 4 configs × 2 seeds × 250k steps
+python -m scripts.runner full --parallel 4    # 5 seeds × 1M steps from each selected config
+# --root DIR (default runs/), --designs D1 D2 ... to restrict
+```
+
+Runs live in `runs/<sweep|full>/<design>/<config>/seed<N>/`, each with its manifest and a `runner.log` of its output. Finished runs (per manifest) are skipped and unfinished ones resume, so a mode can be stopped (Ctrl+C) and rerun freely. The sweep goes D1, D2 → D3, D4, D6 → D5: D3–D6 take D2's selected terminal, D5 also D4's `TTC_MAX`, and a design starts only once those selections exist. When all of a design's sweep runs have finished, the config whose final evaluation round, averaged over the sweep seeds, has the highest completion, then the lowest crash rate, then the lowest lap time, is written to `runs/sweep/<design>/selection.json` (deleting it only re-scores the finished runs; move the design's run directories away to sweep it anew). A run directory whose manifest records other constants or another budget (say, after an upstream design was selected again) is never reused: the runner stops that design and says which directory to move away. `full` refuses a design without one. Designs with no module in `game/reward/` yet are skipped with a message.
+
+To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3": {"BETA_CT": [0.05, 0.1]}}` (read when the runner starts); the selection record lists the grid used and the changes from the spec's.
 
 ### Game Features
 
