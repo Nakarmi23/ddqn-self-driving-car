@@ -24,6 +24,7 @@ ROUND_COLUMNS = [
     "steering_reversal_rate", "throttle_reversal_rate", "new_best"]
 
 SELECTED = {"X": 1}
+BUDGET = 1500  # every fixture run's training budget
 
 
 def eval_round(step, **values):
@@ -42,12 +43,12 @@ class ReportTestCase(unittest.TestCase):
         self.out = os.path.join(self.root, "reports", "2026-12-06")
 
     def make_run(self, design, seed, rounds, protocol=1, status="finished",
-                 constants=SELECTED, mode="full"):
+                 constants=SELECTED, mode="full", budget=BUDGET):
         run_dir = os.path.join(self.root, mode, design, "X=1", f"seed{seed}")
         os.makedirs(os.path.join(run_dir, "logs"))
         with open(os.path.join(run_dir, "manifest.json"), "w",
                   encoding="utf-8") as f:
-            json.dump({"seed": seed, "budget": 1000, "track": "template5",
+            json.dump({"seed": seed, "budget": budget, "track": "template5",
                        "reward_design": design, "reward_config": "default",
                        "reward_overrides": dict(constants),
                        "eval_protocol": protocol, "status": status}, f)
@@ -76,7 +77,7 @@ class ReportTestCase(unittest.TestCase):
                                     "constants": chosen["constants"]}}, f)
 
     def report(self):
-        write_report(self.root, self.out)
+        write_report(self.root, self.out, budget=BUDGET)
 
     def table(self, name):
         with open(os.path.join(self.out, name + ".csv"), newline="",
@@ -218,10 +219,11 @@ class LearningPerformanceTest(ReportTestCase):
     def test_steps_to_two_laps_from_every_start(self):
         self.assertEqual(self.d1["runs"], "3")
         self.assertEqual(self.d1["reached_two_laps"], "2")
-        # IQM over the seeds that got there: 1000 and 500.
-        self.assertNumber(self.d1["steps_to_two_laps_iqm"], 750)
+        # A seed that never got there counts as the budget: 1000, 1500,
+        # 500 (three seeds, nothing cut) -> 1000.
+        self.assertNumber(self.d1["steps_to_two_laps_iqm"], 1000)
         self.assertEqual(self.d2["reached_two_laps"], "0")
-        self.assertNumber(self.d2["steps_to_two_laps_iqm"], float("nan"))
+        self.assertNumber(self.d2["steps_to_two_laps_iqm"], BUDGET)
 
     def test_area_under_the_completion_curve(self):
         # Trapezoids over the rounds, divided by the steps they span:
@@ -307,7 +309,8 @@ class ReportFilesTest(ReportTestCase):
 
     def test_command_line_protocol_choice(self):
         self.make_run("D1", 0, [eval_round(1000)], protocol=2)
-        main(["--root", self.root, "--out", self.out, "--protocol", "2"])
+        main(["--root", self.root, "--out", self.out, "--protocol", "2",
+              "--budget", str(BUDGET)])
         self.assertEqual(self.cell("final_outcomes", design="D1",
                                    metric="mean_completion")["runs"], "1")
 
@@ -354,6 +357,14 @@ class ExclusionTest(ReportTestCase):
                    for row in self.table("excluded_runs")}
         self.assertIn("not the selected config",
                       reasons[os.path.relpath(self.kept, self.root)])
+
+    def test_a_run_with_another_budget_is_left_out(self):
+        short = self.make_run("D2", 0, [eval_round(1000)], budget=1000)
+        self.report()
+        reasons = {row["path"]: row["reason"]
+                   for row in self.table("excluded_runs")}
+        self.assertIn("budget 1000, not 1500",
+                      reasons[os.path.relpath(short, self.root)])
 
     def test_a_run_without_evaluation_rounds_is_left_out(self):
         broken = self.make_run("D2", 0, [])

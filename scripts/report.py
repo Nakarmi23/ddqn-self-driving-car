@@ -1,10 +1,11 @@
 """Comparison report: driving-outcome and learning-performance tables
 (issue #36, spec #26, ADR 0002).
 
-    python -m scripts.report [--root runs] [--out DIR] [--protocol N]
+    python -m scripts.report [--root runs] [--out DIR] [--protocol N] [--budget N]
 
-Reads every full run under `<root>/full` (the runner's layout) and writes a
-dated report folder, `<root>/reports/<YYYY-MM-DD>` unless --out is given.
+Reads every finished full run under `<root>/full` (the runner's layout) of
+the given evaluation protocol and budget, and writes a dated report folder,
+`<root>/reports/<YYYY-MM-DD>` unless --out is given.
 Each table goes out as markdown and as CSV, and `report.md` holds them all.
 
 Statistics are over a design's seeds (scripts/report_stats.py): IQM with a
@@ -28,7 +29,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from game import game_eval, game_run  # noqa: E402
-from scripts import report_stats  # noqa: E402
+from scripts import report_stats, runner  # noqa: E402
 
 BASELINE = "D1"
 
@@ -59,8 +60,9 @@ def _design_key(design):
 class RunLog:
     """One run's eval_metrics.csv: `log` every row as written, `rounds` one
     per step in step order, a round logged again after an interrupt
-    replacing the earlier row."""
+    replacing the earlier row. `budget` is the run's training budget."""
     log: pd.DataFrame
+    budget: int
 
     @property
     def rounds(self):
@@ -72,7 +74,7 @@ REQUIRED_ROUND_COLUMNS = {"step", "min_laps", "new_best",
                           *(metric for metric, _ in OUTCOME_METRICS)}
 
 
-def _rounds_or_reason(run_dir):
+def _rounds_or_reason(run_dir, budget):
     """(RunLog, None), or (None, why the run's eval log can't be used)."""
     path = os.path.join(run_dir, "logs", "eval_metrics.csv")
     if not os.path.exists(path):
@@ -84,7 +86,7 @@ def _rounds_or_reason(run_dir):
                       f"evaluation-protocol log")
     if rounds.empty:
         return None, "no evaluation rounds"
-    return RunLog(rounds), None
+    return RunLog(rounds, budget), None
 
 
 def load_selections(root, protocol):
@@ -116,7 +118,7 @@ def find_runs(root):
     return sorted(runs)
 
 
-def _exclusion(manifest, protocol, selection):
+def _exclusion(manifest, protocol, budget, selection):
     """Why a run can't be reported, or None. `selection` is its design's
     selection record, if any."""
     if manifest.get("eval_protocol") != protocol:
@@ -125,6 +127,8 @@ def _exclusion(manifest, protocol, selection):
                 f"{'none' if recorded is None else recorded}, not {protocol}")
     if manifest.get("status") != game_run.STATUS_FINISHED:
         return "not finished: its last round is not the final policy"
+    if manifest.get("budget") != budget:
+        return f"budget {manifest.get('budget')}, not {budget}"
     if (selection is not None and manifest.get("reward_overrides")
             != selection["selected"]["constants"]):
         return (f"not the selected config "
@@ -132,17 +136,17 @@ def _exclusion(manifest, protocol, selection):
     return None
 
 
-def load_runs(root, protocol, selections):
+def load_runs(root, protocol, budget, selections):
     """({design: [RunLog, ...]}, excluded) for the full runs, `excluded` a
     list of (run_dir relative to root, reason)."""
     by_design, excluded = {}, []
     for run_dir in find_runs(root):
         manifest = game_run.read_manifest(run_dir)
         design = str(manifest.get("reward_design")).upper()
-        reason = _exclusion(manifest, protocol, selections.get(design))
+        reason = _exclusion(manifest, protocol, budget, selections.get(design))
         rounds = None
         if reason is None:
-            rounds, reason = _rounds_or_reason(run_dir)
+            rounds, reason = _rounds_or_reason(run_dir, budget)
         if reason is not None:
             excluded.append((os.path.relpath(run_dir, root), reason))
             continue
@@ -206,11 +210,20 @@ SWEEP_COLUMNS = ["design", "config", "selected", "rank", "completion",
 LEARNED_LAPS = 2
 
 
-def steps_to_learned(rounds):
+def steps_to_learned(run):
     """Learning step of the first round in which every evaluation episode
-    completed LEARNED_LAPS laps, NaN if none did."""
+    completed LEARNED_LAPS laps. A run in which none did counts as its
+    budget (censored), so a design is not flattered by leaving its
+    slowest seeds out."""
+    rounds = run.rounds
     learned = rounds[rounds["min_laps"] >= LEARNED_LAPS]
-    return float("nan") if learned.empty else float(learned["step"].iloc[0])
+    return float(run.budget) if learned.empty else float(learned["step"].iloc[0])
+
+
+def reached_learned(run):
+    """Whether any round of the run completed LEARNED_LAPS laps from every
+    evaluation start."""
+    return bool((run.rounds["min_laps"] >= LEARNED_LAPS).any())
 
 
 def completion_auc(rounds):
@@ -234,16 +247,17 @@ def _sd(values):
 
 def learning_table(by_design):
     """One row per design: steps to the first round with LEARNED_LAPS laps
-    from every start (IQM over the seeds that got there, and how many did),
+    from every start (IQM over seeds, one that never got there counting as
+    its budget, and how many got there),
     area under the completion curve, and the seed spread of that area and
     of the final completion."""
     rows = []
     for design, runs in by_design.items():
-        steps = [steps_to_learned(run.rounds) for run in runs]
+        steps = [steps_to_learned(run) for run in runs]
         auc = [completion_auc(run.rounds) for run in runs]
         final = [final_round(run)["mean_completion"] for run in runs]
         row = {"design": design, "runs": len(runs),
-               "reached_two_laps": int(np.count_nonzero(~np.isnan(steps)))}
+               "reached_two_laps": sum(map(reached_learned, runs))}
         for name, values in (("steps_to_two_laps", steps),
                              ("completion_auc", auc)):
             low, high = report_stats.bootstrap_ci(values)
@@ -370,7 +384,8 @@ def learning_markdown(table):
     return "\n\n".join([
         f"Steps to two laps: learning steps until the first round in which "
         f"every evaluation episode completed {LEARNED_LAPS} laps, IQM [95 % "
-        f"CI] over the seeds that got there. Completion AUC: mean completion "
+        f"CI] over seeds; a seed that never got there counts as the "
+        f"training budget. Completion AUC: mean completion "
         f"of the rounds integrated over learning steps, from the first round "
         f"to the last, and divided by the steps they span (0–1), IQM [95 % "
         f"CI]. Seed spread: sample standard "
@@ -396,12 +411,15 @@ def excluded_markdown(table):
     return markdown_table(["path", "reason"], table.values.tolist())
 
 
-def write_report(root, out_dir, protocol=game_eval.PROTOCOL_VERSION):
+def write_report(root, out_dir, protocol=game_eval.PROTOCOL_VERSION,
+                 budget=runner.FULL_BUDGET):
     """Write the report for the runs under `root` into `out_dir`: each
-    table as `<name>.csv` and `<name>.md`, and `report.md` with them all."""
+    table as `<name>.csv` and `<name>.md`, and `report.md` with them all.
+    Only full runs of evaluation protocol `protocol` and training budget
+    `budget` are reported."""
     os.makedirs(out_dir, exist_ok=True)
     selections, excluded = load_selections(root, protocol)
-    by_design, excluded_runs = load_runs(root, protocol, selections)
+    by_design, excluded_runs = load_runs(root, protocol, budget, selections)
     excluded = pd.DataFrame(excluded + excluded_runs,
                             columns=["path", "reason"])
     final = outcome_table(by_design, final_round)
@@ -431,6 +449,7 @@ def write_report(root, out_dir, protocol=game_eval.PROTOCOL_VERSION):
         f"- Generated: {datetime.date.today().isoformat()}",
         f"- Runs: `{os.path.abspath(root)}`",
         f"- Evaluation protocol: v{protocol}",
+        f"- Training budget: {budget:,} learning steps",
         f"- Full runs per design: {runs or 'none'}",
         f"- Bootstrap: {report_stats.BOOTSTRAP_REPS:,} resamples over seeds, "
         f"seed {report_stats.BOOTSTRAP_SEED}",
@@ -462,10 +481,14 @@ def main(argv=None):
                         help="evaluation protocol version to report (default: "
                              f"{game_eval.PROTOCOL_VERSION}); runs of any "
                              "other are excluded")
+    parser.add_argument("--budget", type=int, default=runner.FULL_BUDGET,
+                        help="training budget of the runs to report (default: "
+                             f"{runner.FULL_BUDGET}, the runner's full runs); "
+                             "runs of any other are excluded")
     args = parser.parse_args(argv)
     out = args.out or os.path.join(args.root, "reports",
                                    datetime.date.today().isoformat())
-    write_report(args.root, out, protocol=args.protocol)
+    write_report(args.root, out, protocol=args.protocol, budget=args.budget)
     print(f"Report written to {os.path.join(out, 'report.md')}")
 
 

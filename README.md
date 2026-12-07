@@ -131,14 +131,15 @@ To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3"
 
 ```bash
 python -m scripts.report              # writes runs/reports/<YYYY-MM-DD>/
-# --root DIR (default runs/), --out DIR, --protocol N (default: the current evaluation protocol)
+# --root DIR (default runs/), --out DIR, --protocol N (default: the current evaluation protocol),
+# --budget N (default: the runner's full-run budget, 1M)
 ```
 
-It reads every full run under `runs/full/` and keeps only finished runs whose manifest has the evaluation protocol being reported and, where the design has a selection record, the selected config. `excluded_runs` lists every other run with the reason. Each table goes out as `<name>.md` and `<name>.csv`, and `report.md` holds them all:
+It reads every full run under `runs/full/` and keeps only finished runs whose manifest has the evaluation protocol and budget being reported and, where the design has a selection record, the selected config. `excluded_runs` lists every other run with the reason. Each table goes out as `<name>.md` and `<name>.csv`, and `report.md` holds them all:
 
 - `final_outcomes`: driving outcomes of each run's final policy (its last evaluation round): completion, success, crash and stall rates, lap time, speed, wall clearance and comfort, as the IQM over seeds with a 95 % percentile bootstrap CI (10,000 resamples, fixed seed), plus the probability of improvement over D1 per metric.
 - `best_round_outcomes`: the same from each run's best round (secondary, optimistic).
-- `learning_performance`: steps to the first round with two laps from every start, area under the completion curve, and the seed spread.
+- `learning_performance`: steps to the first round with two laps from every start (a seed that never gets there counts as the budget), area under the completion curve, and the seed spread.
 - `sweep`: every swept config from the selection records, the selected one marked.
 
 Episode reward never appears in these tables: each design has its own reward scale.
