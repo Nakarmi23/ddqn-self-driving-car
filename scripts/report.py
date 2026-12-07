@@ -6,7 +6,8 @@
 Reads every finished full run under `<root>/full` (the runner's layout) of
 the given evaluation protocol and budget, and writes a dated report folder,
 `<root>/reports/<YYYY-MM-DD>` unless --out is given.
-Each table goes out as markdown and as CSV, and `report.md` holds them all.
+Each table goes out as markdown and as CSV, and `report.md` holds them all,
+plus the plots of scripts/report_plots.py (issue #37), linked as PNGs.
 
 Statistics are over a design's seeds (scripts/report_stats.py): IQM with a
 95 % percentile bootstrap CI, and the probability of improvement over D1.
@@ -20,6 +21,7 @@ import json
 import math
 import os
 import sys
+from typing import Optional
 
 import numpy as np
 import pandas as pd
@@ -29,7 +31,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from game import game_eval, game_run  # noqa: E402
-from scripts import report_stats, runner  # noqa: E402
+from scripts import report_plots, report_stats, runner  # noqa: E402
 
 BASELINE = "D1"
 
@@ -60,9 +62,12 @@ def _design_key(design):
 class RunLog:
     """One run's eval_metrics.csv: `log` every row as written, `rounds` one
     per step in step order, a round logged again after an interrupt
-    replacing the earlier row. `budget` is the run's training budget."""
+    replacing the earlier row. `budget` is the run's training budget,
+    `run_dir` its directory and `seed` its manifest's seed."""
     log: pd.DataFrame
     budget: int
+    run_dir: Optional[str] = None
+    seed: Optional[int] = None
 
     @property
     def rounds(self):
@@ -74,7 +79,7 @@ REQUIRED_ROUND_COLUMNS = {"step", "min_laps", "new_best",
                           *(metric for metric, _ in OUTCOME_METRICS)}
 
 
-def _rounds_or_reason(run_dir, budget):
+def _rounds_or_reason(run_dir, budget, seed):
     """(RunLog, None), or (None, why the run's eval log can't be used)."""
     path = os.path.join(run_dir, "logs", "eval_metrics.csv")
     if not os.path.exists(path):
@@ -86,7 +91,7 @@ def _rounds_or_reason(run_dir, budget):
                       f"evaluation-protocol log")
     if rounds.empty:
         return None, "no evaluation rounds"
-    return RunLog(rounds, budget), None
+    return RunLog(rounds, budget, run_dir, seed), None
 
 
 def load_selections(root, protocol):
@@ -146,7 +151,8 @@ def load_runs(root, protocol, budget, selections):
         reason = _exclusion(manifest, protocol, budget, selections.get(design))
         rounds = None
         if reason is None:
-            rounds, reason = _rounds_or_reason(run_dir, budget)
+            rounds, reason = _rounds_or_reason(run_dir, budget,
+                                               manifest.get("seed"))
         if reason is not None:
             excluded.append((os.path.relpath(run_dir, root), reason))
             continue
@@ -459,6 +465,10 @@ def write_report(root, out_dir, protocol=game_eval.PROTOCOL_VERSION,
     ])
     body = "\n\n".join(f"## {title}\n\n{markdown}"
                          for _, title, _, markdown in sections)
+    plots = report_plots.write_plots(by_design, final, out_dir)
+    body += "\n\n## Plots\n\n" + "\n\n".join(
+        f"### {title}\n\n{caption}\n\n![{title}]({name}.png)"
+        for name, title, caption in plots)
     _write_text(os.path.join(out_dir, "report.md"), f"{header}\n\n{body}\n")
 
 

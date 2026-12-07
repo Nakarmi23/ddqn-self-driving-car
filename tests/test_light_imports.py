@@ -38,9 +38,10 @@ class LightImportsTest(unittest.TestCase):
     def test_report_imports_without_torch(self):
         # The comparison report (#36) needs pandas, not the training stack.
         try:
+            import matplotlib  # noqa: F401
             import pandas  # noqa: F401
         except ImportError:
-            self.skipTest("needs pandas (the comparison report)")
+            self.skipTest("needs pandas and matplotlib (the comparison report)")
         probe = ('import sys\nsys.modules["torch"] = None\n'
                  'sys.modules["ai"] = None\nimport scripts.report\n')
         result = subprocess.run([sys.executable, "-c", probe], cwd=ROOT,

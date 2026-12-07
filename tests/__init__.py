@@ -22,11 +22,13 @@ def require_training_stack():
 
 
 def require_report_stack():
-    """Skip the calling test module when pandas (needed only by the
-    comparison report, scripts/report.py) is missing."""
+    """Skip the calling test module when pandas or matplotlib (needed only
+    by the comparison report, scripts/report.py) is missing."""
     import unittest
 
     try:
+        import matplotlib  # noqa: F401
         import pandas  # noqa: F401
     except ImportError:
-        raise unittest.SkipTest("needs pandas (the comparison report)")
+        raise unittest.SkipTest(
+            "needs pandas and matplotlib (the comparison report)")

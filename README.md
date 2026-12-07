@@ -18,7 +18,7 @@ This project implements a self-driving car simulation using Deep Q-Learning (DQN
   - numpy >= 2.0.2
   - torch >= 2.8.0
   - pygame >= 2.6.1
-  - pandas >= 2.2 (only for the comparison report)
+  - pandas >= 2.2 and matplotlib >= 3.8 (only for the comparison report)
 
 ## Installation
 
@@ -127,7 +127,7 @@ To adjust a grid before its design's sweep, write `runs/grids.json`, e.g. `{"D3"
 
 #### Comparison report
 
-`scripts/report.py` turns the finished runs into the comparison tables (spec #26, ADR 0002):
+`scripts/report.py` turns the finished runs into the comparison tables and plots (spec #26, ADR 0002):
 
 ```bash
 python -m scripts.report              # writes runs/reports/<YYYY-MM-DD>/
@@ -143,6 +143,16 @@ It reads every full run under `runs/full/` and keeps only finished runs whose ma
 - `sweep`: every swept config from the selection records, the selected one marked.
 
 Episode reward never appears in these tables: each design has its own reward scale.
+
+It also draws PNG plots (headless, matplotlib's Agg backend), linked from `report.md`, each with its data as `<name>.csv`:
+
+- `learning_curves`: completion and crash rate per evaluation round, IQM over seeds with a 95 % CI band.
+- `pareto`: the final policy's lap time × crash rate, a point per seed and the design's IQM with CI whiskers; a seed that completed no lap sits in a "no lap" column and still counts for crash rate.
+- `comfort`: action-change, steering-reversal and throttle-reversal rates of the final policy.
+- `td_errors`: the per-learning-step mean |TD error| distribution per design (D6 per head).
+- `reward_components`: each design's reward components per training episode, on the design's own scale.
+
+The last two are diagnostics of the reward-scale confound (every design shares one learner and Huber loss), not outcome comparisons.
 
 ### Game Features
 
@@ -172,7 +182,8 @@ Episode reward never appears in these tables: each design has its own reward sca
 ├── scripts/
 │   ├── check_spawns.py   # Checks every track's spawn is valid
 │   ├── runner.py         # Runs the reward-design comparison matrix
-│   └── report.py         # Comparison tables from the finished runs
+│   ├── report.py         # Comparison tables from the finished runs
+│   └── report_plots.py   # The report's plots
 └── requirements.txt     # Project dependencies
 ```
 
